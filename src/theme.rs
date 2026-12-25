@@ -57,6 +57,7 @@ pub fn install(ctx: &egui::Context) {
             let v = &mut style.visuals;
             v.panel_fill = p.background;
             v.extreme_bg_color = p.card;
+            v.hyperlink_color = p.accent;
             v.selection.bg_fill = p.accent.gamma_multiply(0.35);
             v.selection.stroke = Stroke::new(1.5, p.accent);
             let states = [
