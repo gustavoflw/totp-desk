@@ -18,18 +18,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - run: cargo test --locked
+      # Tests use the release profile and target, so the build below reuses what they compile.
+      - run: cargo test --locked --release --target aarch64-apple-darwin
       - name: Build a universal app (Apple Silicon and Intel)
         run: |
-          ./scripts/bundle-mac.sh
           cargo build --release --locked --target aarch64-apple-darwin
           cargo build --release --locked --target x86_64-apple-darwin
-          app="target/TOTP Desk.app"
-          lipo -create -output "$app/Contents/MacOS/totp-desk" \
+          lipo -create -output target/totp-desk-universal \
             target/aarch64-apple-darwin/release/totp-desk \
             target/x86_64-apple-darwin/release/totp-desk
-          codesign --force --sign - "$app"
+          BIN=target/totp-desk-universal ./scripts/bundle-mac.sh
+          app="target/TOTP Desk.app"
           codesign --verify --strict "$app"
           lipo -info "$app/Contents/MacOS/totp-desk"
           ditto -c -k --keepParent "$app" totp-desk-macos-universal.zip
@@ -45,7 +53,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cargo test --locked
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+      - run: cargo test --locked --release
       - run: cargo build --release --locked
       - run: Compress-Archive -Path target/release/totp-desk.exe, LICENSE, README.md -DestinationPath totp-desk-windows-x64.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
