@@ -2,6 +2,7 @@
 name = "totp-desk"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 arboard = "3.7.0"
