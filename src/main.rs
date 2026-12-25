@@ -589,9 +589,27 @@ impl eframe::App for App {
     }
 }
 
+/// The icon for the running app. macOS takes it from the app bundle, which an empty icon
+/// leaves alone; without one, eframe would put its own in the Dock.
+fn window_icon() -> egui::IconData {
+    if cfg!(target_os = "macos") {
+        return egui::IconData::default();
+    }
+    image::load_from_memory(include_bytes!("../packaging/authizi.png"))
+        .map(|picture| {
+            let picture = picture.into_rgba8();
+            let (width, height) = picture.dimensions();
+            egui::IconData { rgba: picture.into_raw(), width, height }
+        })
+        .unwrap_or_default()
+}
+
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([420.0, 600.0]).with_min_inner_size([340.0, 300.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([420.0, 600.0])
+            .with_min_inner_size([340.0, 300.0])
+            .with_icon(window_icon()),
         ..Default::default()
     };
     eframe::run_native("Authizi", options, Box::new(|cc| {

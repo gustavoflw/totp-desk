@@ -12,6 +12,7 @@
 *.kdbx
 *.txt
 *.png
+!packaging/authizi.png
 *.jpg
 *.jpeg
 
