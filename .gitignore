@@ -1,0 +1,19 @@
+# Build output
+/target
+
+# Secrets and vault or authenticator exports: never commit these
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.csv
+*.json
+*.kdbx
+*.txt
+*.png
+*.jpg
+*.jpeg
+
+# macOS
+.DS_Store
