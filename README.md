@@ -30,11 +30,19 @@ is worth paying for, and it supports the people who build Bitwarden.
 
 ## Features
 
-- 🔓 Unlock with your master password, or through the Bitwarden desktop app (Touch ID, Windows Hello)
+- 🔓 Unlock with your master password, or through the Bitwarden desktop app (Touch ID on macOS, Windows Hello on Windows, system authentication on Linux)
 - 🔎 Search, then click to copy (or press Enter for the first match)
 - ⏱️ Live countdown for each code
-- 🧹 Clipboard cleared after 30 seconds
+- 🧹 Clipboard cleared after 30 seconds, with a countdown on screen
+- 📷 Read authenticator keys from QR code images: a website's 2FA setup code, or a Google Authenticator export
 - 🔒 Auto-lock after 5 minutes
+
+## Importing from QR codes
+
+Click **Import**, then choose, paste or drop images. Authizi lists the keys it finds with their current codes,
+so you can copy a key into the **Authenticator key** field in Bitwarden. It does not change your vault.
+
+The images contain your keys: delete them when you are done. Camera scanning is not available yet.
 
 ## Download
 
@@ -94,6 +102,7 @@ cargo build --release
 |---|---|
 | **In memory** | Names, usernames and authenticator keys. Passwords are discarded after loading, though not overwritten. |
 | **On disk** | The app writes nothing itself. |
+| **QR images** | Read on your computer. Imported keys stay in memory until you press Back or the app locks. |
 | **Network** | None of its own. The Bitwarden CLI syncs your vault. |
 | **Locking** | After 5 minutes without input in the window, including time asleep. It does **not** lock the moment your screen locks. |
 | **Clipboard** | Cleared after 30 seconds and on quit. Clipboard history tools may still keep a copy. |

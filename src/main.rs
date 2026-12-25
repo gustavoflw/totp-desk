@@ -1,10 +1,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod import;
+mod import_view;
 mod theme;
 mod totp;
 mod vault;
 
 use eframe::egui;
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -21,6 +24,8 @@ const COPIED_FLASH: Duration = Duration::from_secs(2);
 struct Clipboard {
     held: Arc<Mutex<Held>>,
     generation: Arc<AtomicU64>,
+    /// What was last copied and when, for the countdown on screen.
+    last: RefCell<Option<(String, Instant)>>,
 }
 
 /// On Linux the copying app serves the clipboard contents, so the handle has to stay open.
@@ -42,7 +47,15 @@ fn clear_if_unchanged(held: &Mutex<Held>) {
 }
 
 impl Clipboard {
-    fn copy(&self, code: &str) -> bool {
+    /// What is still waiting to be cleared, and in how many seconds.
+    fn pending(&self) -> Option<(String, u64)> {
+        let last = self.last.borrow();
+        let (label, at) = last.as_ref()?;
+        let left = CLIPBOARD_CLEAR.checked_sub(at.elapsed())?;
+        Some((label.clone(), left.as_secs_f32().ceil() as u64))
+    }
+
+    fn copy(&self, code: &str, label: &str) -> bool {
         let Ok(mut held) = self.held.lock() else { return false };
         if held.board.is_none() {
             held.board = arboard::Clipboard::new().ok();
@@ -52,6 +65,7 @@ impl Clipboard {
         }
         held.copied = code.to_owned();
         drop(held);
+        *self.last.borrow_mut() = Some((label.to_owned(), Instant::now()));
         let mine = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let (held, generation) = (self.held.clone(), self.generation.clone());
         thread::spawn(move || {
@@ -79,13 +93,14 @@ enum State {
 #[derive(Clone, Copy)]
 enum Tone {
     Info,
-    Success,
     Warning,
     Error,
 }
 
 struct App {
     state: State,
+    /// The QR import screen, while it is open.
+    import: Option<import_view::ImportView>,
     password: Zeroizing<String>,
     search: String,
     message: String,
@@ -101,6 +116,7 @@ impl App {
     fn new() -> Self {
         Self {
             state: State::Locked,
+            import: None,
             // Reserved up front so typing does not leave copies behind when the buffer grows.
             password: Zeroizing::new(String::with_capacity(256)),
             search: String::new(),
@@ -122,6 +138,7 @@ impl App {
         self.state = State::Locked;
         self.search.clear();
         self.copied = None;
+        self.import = None;
         self.say(Tone::Info, "Locked.");
     }
 
@@ -129,7 +146,6 @@ impl App {
         let p = theme::palette(ui);
         let color = match self.tone {
             Tone::Info => p.muted,
-            Tone::Success => p.accent,
             Tone::Warning => p.warning,
             Tone::Error => p.danger,
         };
@@ -163,18 +179,19 @@ impl App {
             ui.set_max_width(ui.available_width().min(300.0));
             let size = egui::vec2(ui.available_width(), 38.0);
             ui.add_enabled_ui(!busy, |ui| {
-                let text = egui::RichText::new("Unlock with Bitwarden desktop app").strong().color(p.on_accent);
+                let text = egui::RichText::new(SYSTEM_UNLOCK.0).strong().color(p.on_accent);
                 if ui.add(egui::Button::new(text).fill(p.accent).min_size(size)).clicked() {
                     self.password.zeroize();
                     submit = Some(Zeroizing::new(String::new()));
                 }
+                ui.label(egui::RichText::new(SYSTEM_UNLOCK.1).small().color(p.muted));
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("or").small().color(p.muted));
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut *self.password)
                         .password(true)
                         .char_limit(128)
-                        .hint_text("Master password")
+                        .hint_text("Bitwarden master password")
                         .margin(egui::Margin::symmetric(10, 9))
                         .desired_width(f32::INFINITY),
                 );
@@ -193,6 +210,10 @@ impl App {
             if !self.message.is_empty() {
                 self.message_label(ui);
             }
+            ui.add_space(12.0);
+            if !busy && ui.link("Import from a QR code image").clicked() {
+                self.import = Some(Default::default());
+            }
         });
         if let Some(password) = submit {
             self.unlock(ui.ctx(), password);
@@ -205,12 +226,14 @@ impl App {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
         let flashing = self.copied.filter(|(_, at)| at.elapsed() < COPIED_FLASH).map(|(index, _)| index);
         let mut lock = false;
+        let mut import = false;
         let mut chosen = None;
         let mut enter = false;
 
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 lock = ui.button("Lock").clicked();
+                import = ui.button("Import").on_hover_text("Read keys from a QR code image").clicked();
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut self.search)
                         .hint_text("Search")
@@ -258,18 +281,52 @@ impl App {
         });
 
         if let Some((index, code, name)) = chosen {
-            if self.clipboard.copy(&code) {
+            if self.clipboard.copy(&code, &name) {
                 self.copied = Some((index, Instant::now()));
-                self.say(Tone::Success, format!("Copied {name}. Clipboard clears in 30s."));
+                self.say(Tone::Info, "");
             } else {
                 self.say(Tone::Error, "Could not use the clipboard.");
             }
+        }
+        if import {
+            self.import = Some(Default::default());
         }
         if lock {
             self.lock();
         }
     }
 }
+
+/// A highlighted bar saying what is on the clipboard and for how much longer.
+fn clipboard_strip(ui: &mut egui::Ui, label: &str, left: u64) {
+    let p = theme::palette(ui);
+    let frame = egui::Frame::new()
+        .fill(p.accent.gamma_multiply(0.16))
+        .stroke(egui::Stroke::new(1.0, p.accent.gamma_multiply(0.5)))
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(12, 7));
+    frame.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new(format!("clears in {left}s")).monospace().color(p.accent));
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let text = egui::RichText::new(format!("✔ Copied {label}")).color(p.text);
+                    ui.add(egui::Label::new(text).truncate());
+                });
+            });
+        });
+    });
+}
+
+/// The button names what the person actually does, and the line under it who asks.
+/// On Linux the prompt depends on the system, so no particular one is promised.
+const SYSTEM_UNLOCK: (&str, &str) = if cfg!(target_os = "macos") {
+    ("Unlock with Touch ID", "Your Bitwarden desktop app confirms it")
+} else if cfg!(windows) {
+    ("Unlock with Windows Hello", "Your Bitwarden desktop app confirms it")
+} else {
+    ("Unlock with Bitwarden desktop app", "Confirm with your system when asked")
+};
 
 /// Splits a code in two halves so it is easier to read and type.
 fn grouped(code: &str) -> String {
@@ -353,7 +410,7 @@ impl eframe::App for App {
     // Runs before drawing, including while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let idle = self.last_activity.elapsed().map_or(true, |idle| idle >= IDLE_LOCK);
-        if matches!(self.state, State::Unlocked(_)) && idle {
+        if (matches!(self.state, State::Unlocked(_)) || self.import.is_some()) && idle {
             self.lock();
         }
         // Wall-clock time, so time spent asleep counts as idle. Checked before new input is counted.
@@ -379,7 +436,7 @@ impl eframe::App for App {
                     if with_password {
                         self.say(Tone::Error, error);
                     } else {
-                        self.say(Tone::Warning, "Desktop unlock unavailable. Use your master password.");
+                        self.say(Tone::Warning, "That did not work. Check the Bitwarden app, or use your master password.");
                     }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -389,15 +446,31 @@ impl eframe::App for App {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
+        let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
+        if !dropped.is_empty() {
+            self.import.get_or_insert_default().read_files(ctx, dropped);
+        }
+        if let Some(import) = &mut self.import {
+            import.poll();
+        }
+
         // Often enough for the countdown rings to move smoothly.
-        let delay = if matches!(self.state, State::Unlocked(_)) { 100 } else { 500 };
+        let counting = matches!(self.state, State::Unlocked(_)) || self.clipboard.pending().is_some();
+        let delay = if counting { 100 } else { 500 };
         ctx.request_repaint_after(Duration::from_millis(delay));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let frame = egui::Frame::central_panel(ui.style()).inner_margin(14);
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            if matches!(self.state, State::Unlocked(_)) {
+            if let Some((label, left)) = self.clipboard.pending() {
+                clipboard_strip(ui, &label, left);
+            }
+            if let Some(import) = &mut self.import {
+                if import.show(ui, &self.clipboard) {
+                    self.import = None;
+                }
+            } else if matches!(self.state, State::Unlocked(_)) {
                 self.unlocked_view(ui);
             } else {
                 self.locked_view(ui);

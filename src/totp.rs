@@ -44,7 +44,7 @@ fn base32_decode(text: &str) -> Result<Zeroizing<Vec<u8>>, &'static str> {
     Ok(bytes)
 }
 
-fn percent_decode(text: &str) -> String {
+pub fn percent_decode(text: &str) -> String {
     let mut out = Vec::new();
     let mut rest = text.as_bytes();
     while let Some((&byte, tail)) = rest.split_first() {
@@ -129,6 +129,15 @@ macro_rules! hmac {
 }
 
 impl Key {
+    /// Whether both keys always produce the same codes.
+    pub fn same_as(&self, other: &Key) -> bool {
+        *self.secret == *other.secret
+            && self.digits == other.digits
+            && self.period == other.period
+            && std::mem::discriminant(&self.algorithm) == std::mem::discriminant(&other.algorithm)
+            && self.steam == other.steam
+    }
+
     /// How many seconds each code lasts.
     pub fn period(&self) -> u64 {
         self.period
