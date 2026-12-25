@@ -59,13 +59,13 @@ If it is empty, no release has been published yet: build from source below.
 
 | Platform | File |
 |---|---|
-| macOS (Apple Silicon and Intel) | `authizi-macos-universal.zip` |
+| macOS (Apple Silicon and Intel) | `authizi-macos-universal.dmg` |
 | Windows (x64) | `authizi-windows-x64.zip` |
 | Linux (x86_64) | `authizi-linux-x86_64.AppImage` |
 
 The builds are not signed by a registered developer:
 
-- **macOS:** open the app once, then allow it under System Settings > Privacy & Security > Open Anyway.
+- **macOS:** drag Authizi onto the Applications folder, open it once, then allow it under System Settings > Privacy & Security > Open Anyway.
 - **Windows:** if SmartScreen warns, choose More info > Run anyway.
 - **Linux:** run `chmod +x authizi-linux-x86_64.AppImage` first.
 
