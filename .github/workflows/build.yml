@@ -1,0 +1,74 @@
+name: Build
+
+# Every push and pull request builds both apps. Pushing a tag like v0.1.0 also publishes a release.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo test --locked
+      - name: Build a universal app (Apple Silicon and Intel)
+        run: |
+          ./scripts/bundle-mac.sh
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          app="target/TOTP Desk.app"
+          lipo -create -output "$app/Contents/MacOS/totp-desk" \
+            target/aarch64-apple-darwin/release/totp-desk \
+            target/x86_64-apple-darwin/release/totp-desk
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          lipo -info "$app/Contents/MacOS/totp-desk"
+          ditto -c -k --keepParent "$app" totp-desk-macos-universal.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos
+          path: totp-desk-macos-universal.zip
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - run: Compress-Archive -Path target/release/totp-desk.exe, LICENSE, README.md -DestinationPath totp-desk-windows-x64.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: totp-desk-windows-x64.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum *.zip > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" *.zip SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --notes "Unsigned builds. On macOS, open the app once, then allow it under System Settings > Privacy & Security > Open Anyway. On Windows, SmartScreen may warn: More info > Run anyway. The Windows build has not been tried on a real PC."
