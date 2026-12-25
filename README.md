@@ -8,14 +8,14 @@ A small native app written in Rust.
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Rust](https://img.shields.io/badge/rust-2024-orange)
-![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20(untested)-lightgrey)
+![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
 
 <img src="docs/screenshot.jpg" width="360" alt="TOTP Desk listing codes for made-up demo accounts">
 
 </div>
 
 > [!NOTE]
-> Unofficial project, not made or endorsed by Bitwarden. The Windows version has not been built or tested yet.
+> Unofficial project, not made or endorsed by Bitwarden. The Windows and Linux builds pass CI but have not been tried on a real desktop.
 
 ## Why this exists
 
@@ -30,19 +30,36 @@ is worth paying for, and it supports the people who build Bitwarden.
 
 ## Features
 
-- 🔓 Unlock with your master password, or with Touch ID / Windows Hello through the Bitwarden desktop app
+- 🔓 Unlock with your master password, or through the Bitwarden desktop app (Touch ID, Windows Hello)
 - 🔎 Search, then click to copy (or press Enter for the first match)
 - ⏱️ Live countdown for each code
 - 🧹 Clipboard cleared after 30 seconds
 - 🔒 Auto-lock after 5 minutes
 
+## Download
+
+Builds are published on the [Releases page](https://github.com/gustavoflw/totp-desk/releases).
+If it is empty, no release has been published yet: build from source below.
+
+| Platform | File |
+|---|---|
+| macOS (Apple Silicon and Intel) | `totp-desk-macos-universal.zip` |
+| Windows (x64) | `totp-desk-windows-x64.zip` |
+| Linux (x86_64) | `totp-desk-linux-x86_64.AppImage` |
+
+The builds are not signed by a registered developer:
+
+- **macOS:** open the app once, then allow it under System Settings > Privacy & Security > Open Anyway.
+- **Windows:** if SmartScreen warns, choose More info > Run anyway.
+- **Linux:** run `chmod +x totp-desk-linux-x86_64.AppImage` first.
+
 ## Getting started
 
 You need:
 
-- [Rust](https://rustup.rs) (or `brew install rust`)
 - The [Bitwarden CLI](https://bitwarden.com/help/cli/), already logged in with `bw login`
-- Optional, for Touch ID / Windows Hello: the Bitwarden desktop app
+- Optional, for unlocking without typing your password: the Bitwarden desktop app
+- To build from source: [Rust](https://rustup.rs) (or `brew install rust`)
 
 Then add an **Authenticator key** to a login in Bitwarden.
 
@@ -63,6 +80,13 @@ cargo build --release
 
 Run `target\release\totp-desk.exe`. Put the standalone `bw.exe` on your `PATH`, or set `BW_PATH` to it.
 The npm-installed `bw.cmd` is not supported.
+
+### Linux
+
+```sh
+cargo build --release
+./target/release/totp-desk
+```
 
 ## Security
 
