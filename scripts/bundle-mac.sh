@@ -1,11 +1,14 @@
 #!/bin/sh
-# Builds "target/TOTP Desk.app".
+# Builds "target/TOTP Desk.app". Set BIN to package an already-built binary instead.
 set -e
 cd "$(dirname "$0")/.."
-cargo build --release
+if [ -z "$BIN" ]; then
+  cargo build --release
+  BIN=target/release/totp-desk
+fi
 app="target/TOTP Desk.app"
 mkdir -p "$app/Contents/MacOS"
-cp target/release/totp-desk "$app/Contents/MacOS/"
+cp "$BIN" "$app/Contents/MacOS/totp-desk"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
