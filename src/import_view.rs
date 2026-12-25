@@ -1,4 +1,5 @@
 //! The screen that lists the keys found in QR code images.
+use crate::camera::{Camera, Seen};
 use crate::import::{Collection, Found, QrText, read_file, read_image};
 use crate::matching::{Match, find};
 use crate::totp::parse_key;
@@ -63,6 +64,7 @@ pub struct ImportView {
     collection: Collection,
     revealed: HashSet<usize>,
     reading: Option<mpsc::Receiver<Vec<Scan>>>,
+    camera: Option<Camera>,
     message: String,
     failed: bool,
 }
@@ -106,6 +108,27 @@ impl ImportView {
     }
 
     pub fn poll(&mut self) {
+        // The camera is only on while its picture is on screen.
+        if !matches!(self.screen, Screen::List) || self.waiting_for_unlock {
+            self.camera = None;
+        }
+        while let Some(seen) = self.camera.as_ref().and_then(Camera::next) {
+            match seen {
+                Seen::Code(text) => {
+                    let before = self.collection.keys.len();
+                    self.take(vec![Ok(vec![text])]);
+                    // Got everything there was to get: make room for the keys.
+                    let complete = self.collection.batches.iter().all(|b| b.seen.len() as u64 >= b.size);
+                    if self.collection.keys.len() > before && complete {
+                        self.camera = None;
+                    }
+                }
+                Seen::Failed(reason) => {
+                    self.camera = None;
+                    self.say(true, reason);
+                }
+            }
+        }
         let Some(receive) = &self.reading else { return };
         let scans = match receive.try_recv() {
             Ok(scans) => scans,
@@ -113,7 +136,11 @@ impl ImportView {
             Err(mpsc::TryRecvError::Disconnected) => vec![Err("Could not read that image.")],
         };
         self.reading = None;
+        self.take(scans);
+    }
 
+    /// Adds what was read and says how it went.
+    fn take(&mut self, scans: Vec<Scan>) {
         let (mut new, mut codes, mut problem) = (0, 0, None);
         for scan in scans {
             match scan {
@@ -220,24 +247,61 @@ impl ImportView {
             if ui.button("Back").clicked() {
                 event = Event::Close;
             }
-            ui.label(egui::RichText::new("Import from QR code").size(18.0).color(p.text));
+            let (mark, _) = ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::hover());
+            theme::authenticator_mark(ui.painter(), mark);
+            ui.label(egui::RichText::new("Google Authenticator import").size(18.0).color(p.text));
         });
+
+        // Instructions only until there is something to show.
+        if self.collection.keys.is_empty() {
+            ui.add(egui::Label::new(egui::RichText::new(
+                "In Google Authenticator: menu › Transfer accounts › Export accounts. Scan the QR code it shows. A website's 2FA setup code works too.",
+            ).color(p.muted)).wrap());
+        }
 
         ui.add_enabled_ui(self.reading.is_none(), |ui| {
             ui.horizontal(|ui| {
                 let choose = egui::RichText::new("Choose images…").color(p.on_accent);
-                if ui.add(egui::Button::new(choose).fill(p.accent)).clicked() {
+                if ui.add(egui::Button::new((theme::tinted_icon(14.0, p.on_accent, theme::folder), choose)).fill(p.accent)).clicked() {
                     let picked = rfd::FileDialog::new()
                         .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
                         .pick_files();
                     self.read_files(ui.ctx(), picked.unwrap_or_default());
                 }
-                if ui.button("Paste image").clicked() {
+                if ui.add(egui::Button::new((theme::tinted_icon(14.0, p.text, theme::clipboard), "Paste image"))).clicked() {
                     self.paste(ui.ctx());
+                }
+                let on = self.camera.is_some();
+                let camera = theme::tinted_icon(14.0, p.text, theme::camera);
+                if ui.add(egui::Button::new((camera, if on { "Stop camera" } else { "Use camera" }))).clicked() {
+                    self.camera = (!on).then(|| Camera::start(ui.ctx()));
+                    self.say(false, "");
                 }
             });
         });
-        ui.label(egui::RichText::new("You can also drop images on this window.").small().color(p.muted));
+        match &mut self.camera {
+            Some(camera) => match camera.preview(ui.ctx()) {
+                Some(picture) => {
+                    let size = egui::Vec2::from(picture.resolution().map(|side| side as f32));
+                    // Smaller while more export codes are wanted and keys are already listed.
+                    let height = if self.collection.keys.is_empty() { 240.0 } else { 150.0 };
+                    let scale = (ui.available_width() / size.x).min(height / size.y);
+                    ui.vertical_centered(|ui| {
+                        ui.add(egui::Image::new((picture.id(), size * scale)).corner_radius(10));
+                    });
+                }
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().color(p.accent));
+                        ui.label(egui::RichText::new("Starting the camera…").color(p.muted));
+                    });
+                }
+            },
+            None if self.collection.keys.is_empty() => {
+                ui.label(egui::RichText::new("You can also drop images on this window.").small().color(p.muted));
+            }
+            None => {}
+        }
 
         if !self.message.is_empty() {
             let color = if self.failed { p.danger } else { p.muted };
@@ -256,7 +320,7 @@ impl ImportView {
             return event;
         }
         ui.label(
-            egui::RichText::new("These images contain your keys, so delete them when you are done.")
+            egui::RichText::new("Export QR codes contain your keys. Delete any saved pictures of them when you are done.")
                 .small()
                 .color(p.warning),
         );
@@ -333,10 +397,19 @@ impl ImportView {
             back = ui.button("Back").clicked();
             ui.label(egui::RichText::new("Save to which login?").size(18.0).color(p.text));
         });
-        ui.label(egui::RichText::new(format!("{} {}", found.issuer, found.account)).color(p.muted));
-        ui.add(egui::TextEdit::singleline(search).hint_text("Search all logins").desired_width(f32::INFINITY));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(new_name(found)).strong().color(p.accent));
+            ui.label(egui::RichText::new(&found.account).color(p.muted));
+        });
+        ui.add(
+            egui::TextEdit::singleline(search)
+                .hint_text("Search all logins")
+                .margin(egui::Margin::symmetric(10, 8))
+                .desired_width(f32::INFINITY),
+        );
         ui.horizontal(|ui| {
-            if ui.button("Create a new login").clicked() {
+            let new = egui::RichText::new("+ New login").color(p.on_accent);
+            if ui.add(egui::Button::new(new).fill(p.accent)).clicked() {
                 chosen = Some(Destination::New);
             }
             if ui.button("Don't save").clicked() {
@@ -344,18 +417,6 @@ impl ImportView {
             }
         });
 
-        // Likely logins first; a search looks through all of them.
-        let query = search.trim().to_lowercase();
-        let order: Vec<usize> = if query.is_empty() {
-            likely.iter().copied().chain((0..logins.len()).filter(|i| !likely.contains(i))).collect()
-        } else {
-            (0..logins.len())
-                .filter(|&i| {
-                    let l = &logins[i];
-                    format!("{} {} {}", l.name, l.username, l.hosts.join(" ")).to_lowercase().contains(&query)
-                })
-                .collect()
-        };
         let others: HashSet<&str> = self
             .choices
             .iter()
@@ -364,27 +425,41 @@ impl ImportView {
                 _ => None,
             })
             .collect();
+        let account = found.account.trim();
+        let same_user = |l: &Login| !account.is_empty() && l.username.trim().eq_ignore_ascii_case(account);
+        let query = search.trim().to_lowercase();
+        let matches = |i: &usize| {
+            let l = &logins[*i];
+            format!("{} {} {}", l.name, l.username, l.hosts.join(" ")).to_lowercase().contains(&query)
+        };
+        // Suggestions for this website first, then everything else.
+        let suggested: Vec<usize> = likely.iter().copied().filter(matches).collect();
+        let mut rest: Vec<usize> = (0..logins.len()).filter(|i| !likely.contains(i)).filter(matches).collect();
+        rest.sort_by_key(|&i| !same_user(&logins[i]));
+
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            for i in order {
-                let login = &logins[i];
-                let taken = others.contains(login.id.as_str());
-                let parts = [
-                    login.username.as_str(),
-                    login.hosts.first().map_or("", String::as_str),
-                    if likely.contains(&i) { "likely" } else { "" },
-                    if login.totp.is_some() { "has a code" } else { "" },
-                ];
-                let mut detail = parts.iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join("  ·  ");
-                if taken {
-                    detail = "Chosen for another key".into();
+            let groups = [("Suggested for this website", &suggested, true), ("All logins", &rest, false)];
+            for (title, group, highlight) in groups {
+                if group.is_empty() {
+                    continue;
                 }
-                let button = egui::Button::new(format!("{}\n{detail}", login.name))
-                    .right_text("")
-                    .wrap()
-                    .min_size(egui::vec2(ui.available_width(), 46.0));
-                if ui.add_enabled(!taken, button).clicked() {
-                    chosen = Some(Destination::Login(login.id.clone()));
+                let color = if highlight { p.accent } else { p.muted };
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(title).small().strong().color(color));
+                for &i in group {
+                    let login = &logins[i];
+                    let row = Row {
+                        highlight,
+                        same_user: same_user(login),
+                        taken: others.contains(login.id.as_str()),
+                    };
+                    if login_row(ui, login, row) {
+                        chosen = Some(Destination::Login(login.id.clone()));
+                    }
                 }
+            }
+            if suggested.is_empty() && rest.is_empty() {
+                ui.label(egui::RichText::new("No logins match that search").color(p.muted));
             }
         });
 
@@ -500,6 +575,80 @@ impl ImportView {
             self.screen = Screen::List;
         }
     }
+}
+
+struct Row {
+    highlight: bool,
+    same_user: bool,
+    taken: bool,
+}
+
+/// One login in the chooser: a coloured initial to find it by, and tags that matter.
+fn login_row(ui: &mut egui::Ui, login: &Login, row: Row) -> bool {
+    let p = theme::palette(ui);
+    let sense = if row.taken { egui::Sense::hover() } else { egui::Sense::click() };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 52.0), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !row.taken, describe(login)));
+    if !ui.is_rect_visible(rect) {
+        return response.clicked();
+    }
+    let active = !row.taken && (response.hovered() || response.has_focus());
+    let fill = match (active, row.highlight) {
+        (true, _) => p.card_hover,
+        (false, true) => p.card.lerp_to_gamma(p.accent, 0.08),
+        (false, false) => p.card,
+    };
+    let border = if active || row.highlight { p.accent.gamma_multiply(if active { 1.0 } else { 0.5 }) } else { p.border };
+    let painter = ui.painter();
+    painter.rect(rect, 10.0, fill, egui::Stroke::new(1.0, border), egui::StrokeKind::Inside);
+
+    let center = egui::pos2(rect.left() + 28.0, rect.center().y);
+    theme::initial(painter, center, &login.name);
+
+    // Tags from the right edge inwards.
+    let mut right = rect.right() - 10.0;
+    let mut tag = |text: &str, color: egui::Color32| {
+        let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(11.0), color);
+        let size = galley.size() + egui::vec2(12.0, 6.0);
+        let pill = egui::Rect::from_min_size(egui::pos2(right - size.x, rect.center().y - size.y / 2.0), size);
+        painter.rect_filled(pill, size.y / 2.0, color.gamma_multiply(0.15));
+        painter.galley(pill.min + egui::vec2(6.0, 3.0), galley, color);
+        right = pill.left() - 6.0;
+    };
+    if row.taken {
+        tag("used by another key", p.muted);
+    } else {
+        // Amber: choosing this one means replacing a key.
+        if login.totp.is_some() {
+            tag("has a code", p.warning);
+        }
+        if row.same_user {
+            tag("same user", p.accent);
+        }
+    }
+
+    let left = rect.left() + 52.0;
+    let width = (right - left - 4.0).max(0.0);
+    let line = |y: f32, text: &str, size: f32, color: egui::Color32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), egui::FontId::proportional(size), color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+        let galley = painter.layout_job(job);
+        painter.galley(egui::pos2(left, y - galley.size().y / 2.0), galley, color);
+    };
+    let name_color = if row.taken { p.muted } else { p.text };
+    let detail = if login.username.is_empty() { login.hosts.first().map_or("", String::as_str) } else { &login.username };
+    if detail.is_empty() {
+        line(rect.center().y, &login.name, 15.0, name_color);
+    } else {
+        line(rect.center().y - 9.0, &login.name, 15.0, name_color);
+        line(rect.center().y + 10.0, detail, 12.0, p.muted);
+    }
+
+    let clicked = response.clicked();
+    if !row.taken {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    clicked
 }
 
 fn new_name(found: &Found) -> String {

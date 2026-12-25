@@ -6,7 +6,7 @@ use crate::vault::Login;
 pub enum Match {
     /// This very key is already on the login at this position.
     Saved(usize),
-    /// Likely logins, best first. `preselect` is set only when there is no doubt.
+    /// Logins for the same website, best first. `preselect` is set only when there is no doubt.
     Candidates { likely: Vec<usize>, preselect: Option<usize> },
 }
 
@@ -42,15 +42,14 @@ pub fn find(found: &Found, logins: &[Login]) -> Match {
         .iter()
         .enumerate()
         .filter_map(|(index, login)| {
-            let site = same_site(&found.issuer, login);
+            // The website has to match. An email address is used on too many sites to mean anything alone.
             let user = !account.is_empty() && login.username.trim().eq_ignore_ascii_case(account);
-            let score = u8::from(site) * 2 + u8::from(user);
-            (score > 0).then_some((score, index))
+            same_site(&found.issuer, login).then_some((u8::from(user), index))
         })
         .collect();
     scored.sort_by_key(|&(score, index)| (std::cmp::Reverse(score), index));
 
-    let mut full = scored.iter().filter(|(score, _)| *score == 3);
+    let mut full = scored.iter().filter(|(score, _)| *score == 1);
     let preselect = match (full.next(), full.next()) {
         (Some(&(_, index)), None) if logins[index].totp.is_none() => Some(index),
         _ => None,
@@ -90,7 +89,10 @@ mod tests {
     #[test]
     fn preselects_only_a_single_clear_match() {
         let one = [login("Other", "me@x.com", "other.com", None), login("Work", "ME@x.com", "sso.acme.co.uk", None)];
-        assert_eq!(candidates(&one), (vec![1, 0], Some(1)));
+        assert_eq!(candidates(&one), (vec![1], Some(1)));
+
+        let same_email_only = [login("Other", "me@x.com", "other.com", None)];
+        assert_eq!(candidates(&same_email_only), (vec![], None));
 
         let two = [login("Acme", "me@x.com", "acme.com", None), login("Acme 2", "me@x.com", "acme.com", None)];
         assert_eq!(candidates(&two).1, None);

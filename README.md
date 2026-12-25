@@ -32,14 +32,17 @@ is worth paying for, and it supports the people who build Bitwarden.
 
 - 🔓 Unlock with your master password, or through the Bitwarden desktop app (Touch ID on macOS, Windows Hello on Windows, system authentication on Linux)
 - 🔎 Search, then click to copy (or press Enter for the first match)
+- 🔄 Refresh from Bitwarden after adding or changing a login
 - ⏱️ Live countdown for each code
 - 🧹 Clipboard cleared after 30 seconds, with a countdown on screen
-- 📷 Read authenticator keys from QR code images: a website's 2FA setup code, or a Google Authenticator export
+- 📷 Import from Google Authenticator (or a website's 2FA setup code) by camera or from an image
 - 🔒 Auto-lock after 5 minutes
 
-## Importing from QR codes
+## Importing from Google Authenticator
 
-Click **Import**, then choose, paste or drop images. Authizi lists the keys it finds with their current codes.
+In Google Authenticator, open the menu and choose **Transfer accounts > Export accounts**. In Authizi, click
+**Import**, then **Use camera**, or choose, paste or drop a picture of the QR code. A website's 2FA setup code works
+the same way. Authizi lists the keys it finds with their current codes.
 
 With the vault unlocked, it suggests which Bitwarden login each key belongs to. Nothing is written until you
 review the changes, unlock again and confirm:
@@ -50,7 +53,7 @@ review the changes, unlock again and confirm:
 - If Authizi cannot sync, or the item changed since it was loaded, nothing is written to it.
 
 You can also create a new login, or copy a key and paste it into Bitwarden yourself. The images contain your
-keys: delete them when you are done. Camera scanning is not available yet.
+keys: delete them when you are done. Camera scanning has not been tried on Windows or Linux.
 
 ## Download
 
@@ -60,7 +63,7 @@ If it is empty, no release has been published yet: build from source below.
 | Platform | File |
 |---|---|
 | macOS (Apple Silicon and Intel) | `authizi-macos-universal.dmg` |
-| Windows (x64) | `authizi-windows-x64.zip` |
+| Windows (x64) | `authizi-windows-x64.exe` |
 | Linux (x86_64) | `authizi-linux-x86_64.AppImage` |
 
 The builds are not signed by a registered developer:
@@ -111,7 +114,7 @@ cargo build --release
 | **In memory** | Names, usernames and authenticator keys. Passwords are discarded after loading, though not overwritten. |
 | **On disk** | The app writes no files itself. |
 | **Your vault** | Changed only when you confirm an import. The session used to save is not kept. |
-| **QR images** | Read on your computer. Imported keys stay in memory until you press Back or the app locks. |
+| **Camera and images** | Read on your computer; camera pictures are not saved. Imported keys stay in memory until you press Back or the app locks. |
 | **Network** | None of its own. The Bitwarden CLI syncs your vault. |
 | **Locking** | After 5 minutes without input in the window, including time asleep. It does **not** lock the moment your screen locks. |
 | **Clipboard** | Cleared after 30 seconds and on quit. Clipboard history tools may still keep a copy. |

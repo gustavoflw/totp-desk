@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod camera;
 mod import;
 mod import_view;
 mod matching;
@@ -19,6 +20,8 @@ const IDLE_LOCK: Duration = Duration::from_secs(5 * 60);
 const CLIPBOARD_CLEAR: Duration = Duration::from_secs(30);
 /// How long a row says "Copied".
 const COPIED_FLASH: Duration = Duration::from_secs(2);
+/// How long the padlock takes to open after unlocking, or to close after locking.
+const PADLOCK: Duration = Duration::from_millis(800);
 
 /// Remembers what was copied so it can be removed again, unless replaced meanwhile.
 #[derive(Default)]
@@ -49,11 +52,13 @@ fn clear_if_unchanged(held: &Mutex<Held>) {
 
 impl Clipboard {
     /// What is still waiting to be cleared, and in how many seconds.
-    fn pending(&self) -> Option<(String, u64)> {
+    /// Also the fraction of the time that remains.
+    fn pending(&self) -> Option<(String, u64, f32)> {
         let last = self.last.borrow();
         let (label, at) = last.as_ref()?;
         let left = CLIPBOARD_CLEAR.checked_sub(at.elapsed())?;
-        Some((label.clone(), left.as_secs_f32().ceil() as u64))
+        let fraction = left.as_secs_f32() / CLIPBOARD_CLEAR.as_secs_f32();
+        Some((label.clone(), left.as_secs_f32().ceil() as u64, fraction))
     }
 
     fn copy(&self, code: &str, label: &str) -> bool {
@@ -110,6 +115,12 @@ struct App {
     tone: Tone,
     /// Index of the entry just copied, and when.
     copied: Option<(usize, Instant)>,
+    /// When the vault opened, while the padlock animation plays.
+    opening: Option<Instant>,
+    /// The vault being read again, while the list stays on screen.
+    refreshing: Option<mpsc::Receiver<Result<vault::Loaded, String>>>,
+    /// When it was locked, while the same animation plays backwards.
+    closing: Option<Instant>,
     last_activity: SystemTime,
     focus_search: bool,
     clipboard: Clipboard,
@@ -127,6 +138,9 @@ impl App {
             message: String::new(),
             tone: Tone::Info,
             copied: None,
+            opening: None,
+            closing: None,
+            refreshing: None,
             last_activity: SystemTime::now(),
             focus_search: false,
             clipboard: Clipboard::default(),
@@ -139,12 +153,46 @@ impl App {
     }
 
     fn lock(&mut self) {
+        self.closing = matches!(self.state, State::Unlocked(_)).then(Instant::now);
+        self.refreshing = None;
         self.state = State::Locked;
         self.search.clear();
         self.copied = None;
+        self.opening = None;
         self.import = None;
         self.logins.clear();
         self.say(Tone::Info, "Locked.");
+    }
+
+    /// Reads the vault again. The session is never kept, so this unlocks through the desktop app.
+    fn refresh(&mut self, ctx: &egui::Context) {
+        let (send, result) = mpsc::channel();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let _ = send.send(vault::load(""));
+            ctx.request_repaint();
+        });
+        self.refreshing = Some(result);
+        self.say(Tone::Info, "Refreshing…");
+    }
+
+    fn poll_refresh(&mut self) {
+        let Some(result) = &self.refreshing else { return };
+        let outcome = match result.try_recv() {
+            Ok(outcome) => outcome,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err(String::new()),
+        };
+        self.refreshing = None;
+        match outcome {
+            Ok(loaded) => {
+                self.say(Tone::Warning, loaded.warning);
+                self.copied = None;
+                self.logins = loaded.logins;
+                self.state = State::Unlocked(loaded.entries);
+            }
+            Err(_) => self.say(Tone::Warning, "Could not refresh. To use your master password, lock and unlock again."),
+        }
     }
 
     fn message_label(&self, ui: &mut egui::Ui) {
@@ -169,17 +217,19 @@ impl App {
         self.say(Tone::Info, "Unlocking…");
     }
 
+    /// The unlock screen's header alone, while the padlock opens or closes.
+    fn padlock_view(ui: &mut egui::Ui, progress: f32) {
+        ui.vertical_centered(|ui| {
+            heading(ui, progress);
+        });
+    }
+
     fn locked_view(&mut self, ui: &mut egui::Ui) {
         let p = theme::palette(ui);
         let busy = matches!(self.state, State::Unlocking { .. });
         let mut submit = None;
         ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() * 0.12).max(8.0));
-            theme::logo(ui, 88.0);
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new("Authizi").size(26.0).strong().color(p.text));
-            ui.label(egui::RichText::new("Your Bitwarden 2FA codes").color(p.muted));
-            ui.add_space(24.0);
+            heading(ui, 0.0);
 
             ui.set_max_width(ui.available_width().min(300.0));
             let size = egui::vec2(ui.available_width(), 38.0);
@@ -216,7 +266,8 @@ impl App {
                 self.message_label(ui);
             }
             ui.add_space(12.0);
-            if !busy && ui.link("Import from a QR code image").clicked() {
+            let link = egui::Button::new((theme::icon(14.0, |p, r, _| theme::authenticator_mark(p, r)), "Import from Google Authenticator")).frame(false);
+            if !busy && ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.import = Some(Default::default());
             }
         });
@@ -232,13 +283,24 @@ impl App {
         let flashing = self.copied.filter(|(_, at)| at.elapsed() < COPIED_FLASH).map(|(index, _)| index);
         let mut lock = false;
         let mut import = false;
+        let mut refresh = false;
+        let refreshing = self.refreshing.is_some();
         let mut chosen = None;
         let mut enter = false;
 
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                lock = ui.button("Lock").clicked();
-                import = ui.button("Import").on_hover_text("Read keys from a QR code image").clicked();
+                let padlock = theme::icon(14.0, |p, r, color| theme::padlock(p, r, 0.0, color));
+                lock = ui.add(egui::Button::new((padlock, "Lock"))).on_hover_text("Lock the vault").clicked();
+                let mark = theme::icon(14.0, |p, r, _| theme::authenticator_mark(p, r));
+                import = ui
+                    .add(egui::Button::new((mark, "Import")))
+                    .on_hover_text("Import accounts from Google Authenticator")
+                    .clicked();
+                let arrow = theme::icon(14.0, theme::refresh);
+                let button = ui.add_enabled(!refreshing, egui::Button::new(arrow));
+                button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !refreshing, "Refresh"));
+                refresh = button.on_hover_text("Refresh from Bitwarden").clicked();
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut self.search)
                         .hint_text("Search")
@@ -293,6 +355,9 @@ impl App {
                 self.say(Tone::Error, "Could not use the clipboard.");
             }
         }
+        if refresh {
+            self.refresh(ui.ctx());
+        }
         if import {
             self.import = Some(Default::default());
         }
@@ -302,8 +367,32 @@ impl App {
     }
 }
 
+/// Logo with its padlock, and the name. `open` is how far the padlock has opened.
+fn heading(ui: &mut egui::Ui, open: f32) {
+    let p = theme::palette(ui);
+    ui.add_space((ui.available_height() * 0.12).max(8.0));
+    let logo = theme::logo(ui, 88.0);
+
+    // A badge on the logo's corner: the shackle lifts, then it turns the accent colour.
+    let eased = 1.0 - (1.0 - (open * 2.0).min(1.0)).powi(3);
+    let center = logo.right_bottom() - egui::vec2(4.0, 4.0);
+    let painter = ui.painter();
+    if open > 0.0 {
+        let ripple = egui::Stroke::new(2.0, p.accent.gamma_multiply(1.0 - open));
+        painter.circle_stroke(center, 18.0 + 26.0 * open, ripple);
+    }
+    let (fill, color) = if eased > 0.5 { (p.accent, p.on_accent) } else { (p.card, p.muted) };
+    painter.circle(center, 18.0, fill, egui::Stroke::new(2.0, p.background));
+    theme::padlock(painter, egui::Rect::from_center_size(center, egui::Vec2::splat(22.0)), eased, color);
+
+    ui.add_space(8.0);
+    ui.label(egui::RichText::new("Authizi").size(26.0).strong().color(p.text));
+    ui.label(egui::RichText::new("Your Bitwarden 2FA codes").color(p.muted));
+    ui.add_space(24.0);
+}
+
 /// A highlighted bar saying what is on the clipboard and for how much longer.
-fn clipboard_strip(ui: &mut egui::Ui, label: &str, left: u64) {
+fn clipboard_strip(ui: &mut egui::Ui, label: &str, left: u64, fraction: f32) {
     let p = theme::palette(ui);
     let frame = egui::Frame::new()
         .fill(p.accent.gamma_multiply(0.16))
@@ -313,7 +402,9 @@ fn clipboard_strip(ui: &mut egui::Ui, label: &str, left: u64) {
     frame.show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(format!("clears in {left}s")).monospace().color(p.accent));
+                let (ring, _) = ui.allocate_exact_size(egui::Vec2::splat(30.0), egui::Sense::hover());
+                theme::countdown(ui, ui.painter(), ring.center(), left, fraction);
+                ui.label(egui::RichText::new("clears in").color(p.muted));
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let text = egui::RichText::new(format!("✔ Copied {label}")).color(p.text);
                     ui.add(egui::Label::new(text).truncate());
@@ -364,15 +455,9 @@ fn entry_row(ui: &mut egui::Ui, entry: &vault::Entry, code: Option<&(String, u64
     let inner = rect.shrink2(egui::vec2(14.0, 0.0));
     let right = match code {
         Some((code, left, fraction)) => {
-            let urgency = match left {
-                0..=5 => Some(p.danger),
-                6..=10 => Some(p.warning),
-                _ => None,
-            };
+            let urgency = theme::urgency(&p, *left);
             let center = egui::pos2(inner.right() - 14.0, rect.center().y);
-            painter.circle_stroke(center, 13.0, egui::Stroke::new(3.0, p.border));
-            theme::arc(painter, center, 13.0, *fraction, egui::Stroke::new(3.0, urgency.unwrap_or(p.accent)));
-            painter.text(center, egui::Align2::CENTER_CENTER, left, egui::FontId::proportional(11.0), p.muted);
+            theme::countdown(ui, painter, center, *left, *fraction);
             painter
                 .text(
                     egui::pos2(center.x - 26.0, rect.center().y),
@@ -434,6 +519,7 @@ impl eframe::App for App {
                     }
                     self.logins = loaded.logins;
                     self.state = State::Unlocked(loaded.entries);
+                    self.opening = Some(Instant::now());
                     if let Some(import) = &mut self.import {
                         import.waiting_for_unlock = false;
                     }
@@ -462,6 +548,7 @@ impl eframe::App for App {
         if let Some(import) = &mut self.import {
             import.poll();
         }
+        self.poll_refresh();
 
         // Often enough for the countdown rings to move smoothly.
         let counting = matches!(self.state, State::Unlocked(_)) || self.clipboard.pending().is_some();
@@ -472,12 +559,18 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let frame = egui::Frame::central_panel(ui.style()).inner_margin(14);
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            if let Some((label, left)) = self.clipboard.pending() {
-                clipboard_strip(ui, &label, left);
+            if let Some((label, left, fraction)) = self.clipboard.pending() {
+                clipboard_strip(ui, &label, left, fraction);
             }
             let unlocked = matches!(self.state, State::Unlocked(_));
             let mut reloaded = None;
-            if let Some(import) = self.import.as_mut().filter(|i| unlocked || !i.waiting_for_unlock) {
+            // How far open the padlock is, while it is moving.
+            let done = |at: Instant| Some(at.elapsed().as_secs_f32() / PADLOCK.as_secs_f32()).filter(|&t| t < 1.0);
+            let open = self.opening.and_then(done).or_else(|| self.closing.and_then(done).map(|t| 1.0 - t));
+            if let Some(open) = open {
+                Self::padlock_view(ui, open);
+                ui.ctx().request_repaint();
+            } else if let Some(import) = self.import.as_mut().filter(|i| unlocked || !i.waiting_for_unlock) {
                 match import.show(ui, &self.clipboard, unlocked.then_some(self.logins.as_slice())) {
                     import_view::Event::None => {}
                     import_view::Event::Close => self.import = None,

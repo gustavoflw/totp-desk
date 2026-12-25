@@ -63,11 +63,11 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-
       - run: cargo test --locked --release
       - run: cargo build --release --locked
-      - run: Compress-Archive -Path target/release/authizi.exe, LICENSE, README.md -DestinationPath authizi-windows-x64.zip
+      - run: Copy-Item target/release/authizi.exe authizi-windows-x64.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
-          path: authizi-windows-x64.zip
+          path: authizi-windows-x64.exe
           if-no-files-found: error
 
   linux:
@@ -130,7 +130,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum *.dmg *.zip *.AppImage > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" *.dmg *.zip *.AppImage SHA256SUMS \
+          sha256sum *.dmg *.exe *.AppImage > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" *.dmg *.exe *.AppImage SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
             --notes "Unsigned builds. On macOS, drag Authizi to Applications, open it once, then allow it under System Settings > Privacy & Security > Open Anyway. On Windows, SmartScreen may warn: More info > Run anyway. On Linux, run chmod +x on the AppImage first. The Windows and Linux builds have not been tried on a real desktop."
