@@ -5,7 +5,7 @@ mod vault;
 
 use eframe::egui;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zeroize::{Zeroize, Zeroizing};
@@ -16,13 +16,21 @@ const CLIPBOARD_CLEAR: Duration = Duration::from_secs(30);
 /// Remembers what was copied so it can be removed again, unless replaced meanwhile.
 #[derive(Default)]
 struct Clipboard {
-    copied: Arc<std::sync::Mutex<String>>,
+    held: Arc<Mutex<Held>>,
     generation: Arc<AtomicU64>,
 }
 
-fn clear_if_unchanged(copied: &std::sync::Mutex<String>) {
-    let Ok(mut copied) = copied.lock() else { return };
-    if let Ok(mut board) = arboard::Clipboard::new() {
+/// On Linux the copying app serves the clipboard contents, so the handle has to stay open.
+#[derive(Default)]
+struct Held {
+    board: Option<arboard::Clipboard>,
+    copied: String,
+}
+
+fn clear_if_unchanged(held: &Mutex<Held>) {
+    let Ok(mut held) = held.lock() else { return };
+    let Held { board, copied } = &mut *held;
+    if let Some(board) = board {
         if !copied.is_empty() && board.get_text().is_ok_and(|text| text == *copied) {
             let _ = board.clear();
         }
@@ -32,18 +40,21 @@ fn clear_if_unchanged(copied: &std::sync::Mutex<String>) {
 
 impl Clipboard {
     fn copy(&self, code: &str) -> bool {
-        if arboard::Clipboard::new().and_then(|mut c| c.set_text(code)).is_err() {
+        let Ok(mut held) = self.held.lock() else { return false };
+        if held.board.is_none() {
+            held.board = arboard::Clipboard::new().ok();
+        }
+        if !held.board.as_mut().is_some_and(|board| board.set_text(code).is_ok()) {
             return false;
         }
-        if let Ok(mut copied) = self.copied.lock() {
-            *copied = code.to_owned();
-        }
+        held.copied = code.to_owned();
+        drop(held);
         let mine = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let (copied, generation) = (self.copied.clone(), self.generation.clone());
+        let (held, generation) = (self.held.clone(), self.generation.clone());
         thread::spawn(move || {
             thread::sleep(CLIPBOARD_CLEAR);
             if generation.load(Ordering::SeqCst) == mine {
-                clear_if_unchanged(&copied);
+                clear_if_unchanged(&held);
             }
         });
         true
@@ -52,7 +63,7 @@ impl Clipboard {
 
 impl Drop for Clipboard {
     fn drop(&mut self) {
-        clear_if_unchanged(&self.copied);
+        clear_if_unchanged(&self.held);
     }
 }
 
@@ -109,7 +120,7 @@ impl App {
         let mut submit = None;
         ui.add_enabled_ui(!busy, |ui| {
             ui.add_space(60.0);
-            if ui.button("Unlock with Touch ID / Windows Hello").clicked() {
+            if ui.button("Unlock with Bitwarden desktop app").clicked() {
                 self.password.zeroize();
                 submit = Some(Zeroizing::new(String::new()));
             }
@@ -211,7 +222,7 @@ impl eframe::App for App {
                 }
                 Ok(Err(error)) => {
                     self.state = State::Locked;
-                    self.message = if with_password { error } else { "Touch ID unavailable. Use your master password.".into() };
+                    self.message = if with_password { error } else { "Desktop unlock unavailable. Use your master password.".into() };
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.state = State::Locked;

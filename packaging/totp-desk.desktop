@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=TOTP Desk
+Comment=2FA codes from your own Bitwarden vault
+Exec=totp-desk
+Icon=totp-desk
+Categories=Utility;Security;
+Terminal=false

@@ -1,6 +1,6 @@
 name: Build
 
-# Every push and pull request builds both apps. Pushing a tag like v0.1.0 also publishes a release.
+# Every push and pull request builds all three apps. Pushing a tag like v0.1.0 also publishes a release.
 on:
   push:
     branches: [main]
@@ -70,9 +70,55 @@ jobs:
           path: totp-desk-windows-x64.zip
           if-no-files-found: error
 
+  linux:
+    # An older release, so the AppImage also runs on older distributions.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+      - name: Install build and smoke test packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dri libegl1 xvfb
+      - run: cargo test --locked --release
+      - name: Fetch the AppImage tools (pinned by checksum)
+        run: |
+          curl -fsSLo appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          curl -fsSLo runtime https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          sha256sum -c <<'SUMS'
+          ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool
+          2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime
+          SUMS
+          chmod +x appimagetool
+      - name: Build the AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: APPIMAGETOOL="$PWD/appimagetool" RUNTIME="$PWD/runtime" ./scripts/bundle-appimage.sh
+      - name: Check that the app starts and stays open
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          status=0
+          xvfb-run -a timeout 10 target/totp-desk-linux-x86_64.AppImage || status=$?
+          test "$status" -eq 124
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: target/totp-desk-linux-x86_64.AppImage
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [macos, windows]
+    needs: [macos, windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -84,7 +130,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum *.zip > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" *.zip SHA256SUMS \
+          sha256sum *.zip *.AppImage > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" *.zip *.AppImage SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
-            --notes "Unsigned builds. On macOS, open the app once, then allow it under System Settings > Privacy & Security > Open Anyway. On Windows, SmartScreen may warn: More info > Run anyway. The Windows build has not been tried on a real PC."
+            --notes "Unsigned builds. On macOS, open the app once, then allow it under System Settings > Privacy & Security > Open Anyway. On Windows, SmartScreen may warn: More info > Run anyway. On Linux, run chmod +x on the AppImage first. The Windows and Linux builds have not been tried on a real desktop."
