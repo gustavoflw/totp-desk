@@ -17,3 +17,6 @@
 
 # macOS
 .DS_Store
+
+# The demo screenshot (made-up data)
+!/docs/screenshot.jpg
