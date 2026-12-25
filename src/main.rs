@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod theme;
 mod totp;
 mod vault;
 
@@ -7,11 +8,13 @@ use eframe::egui;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zeroize::{Zeroize, Zeroizing};
 
 const IDLE_LOCK: Duration = Duration::from_secs(5 * 60);
 const CLIPBOARD_CLEAR: Duration = Duration::from_secs(30);
+/// How long a row says "Copied".
+const COPIED_FLASH: Duration = Duration::from_secs(2);
 
 /// Remembers what was copied so it can be removed again, unless replaced meanwhile.
 #[derive(Default)]
@@ -73,11 +76,22 @@ enum State {
     Unlocked(Vec<vault::Entry>),
 }
 
+#[derive(Clone, Copy)]
+enum Tone {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
 struct App {
     state: State,
     password: Zeroizing<String>,
     search: String,
     message: String,
+    tone: Tone,
+    /// Index of the entry just copied, and when.
+    copied: Option<(usize, Instant)>,
     last_activity: SystemTime,
     focus_search: bool,
     clipboard: Clipboard,
@@ -91,16 +105,35 @@ impl App {
             password: Zeroizing::new(String::with_capacity(256)),
             search: String::new(),
             message: String::new(),
+            tone: Tone::Info,
+            copied: None,
             last_activity: SystemTime::now(),
             focus_search: false,
             clipboard: Clipboard::default(),
         }
     }
 
+    fn say(&mut self, tone: Tone, message: impl Into<String>) {
+        self.tone = tone;
+        self.message = message.into();
+    }
+
     fn lock(&mut self) {
         self.state = State::Locked;
         self.search.clear();
-        self.message = "Locked.".into();
+        self.copied = None;
+        self.say(Tone::Info, "Locked.");
+    }
+
+    fn message_label(&self, ui: &mut egui::Ui) {
+        let p = theme::palette(ui);
+        let color = match self.tone {
+            Tone::Info => p.muted,
+            Tone::Success => p.accent,
+            Tone::Warning => p.warning,
+            Tone::Error => p.danger,
+        };
+        ui.label(egui::RichText::new(&self.message).color(color));
     }
 
     fn unlock(&mut self, ctx: &egui::Context, password: Zeroizing<String>) {
@@ -112,30 +145,53 @@ impl App {
             ctx.request_repaint();
         });
         self.state = State::Unlocking { result, with_password };
-        self.message = "Unlocking…".into();
+        self.say(Tone::Info, "Unlocking…");
     }
 
     fn locked_view(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette(ui);
         let busy = matches!(self.state, State::Unlocking { .. });
         let mut submit = None;
-        ui.add_enabled_ui(!busy, |ui| {
-            ui.add_space(60.0);
-            if ui.button("Unlock with Bitwarden desktop app").clicked() {
-                self.password.zeroize();
-                submit = Some(Zeroizing::new(String::new()));
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() * 0.12).max(8.0));
+            theme::logo(ui, 88.0);
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("Authizi").size(26.0).strong().color(p.text));
+            ui.label(egui::RichText::new("Your Bitwarden 2FA codes").color(p.muted));
+            ui.add_space(24.0);
+
+            ui.set_max_width(ui.available_width().min(300.0));
+            let size = egui::vec2(ui.available_width(), 38.0);
+            ui.add_enabled_ui(!busy, |ui| {
+                let text = egui::RichText::new("Unlock with Bitwarden desktop app").strong().color(p.on_accent);
+                if ui.add(egui::Button::new(text).fill(p.accent).min_size(size)).clicked() {
+                    self.password.zeroize();
+                    submit = Some(Zeroizing::new(String::new()));
+                }
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("or").small().color(p.muted));
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut *self.password)
+                        .password(true)
+                        .char_limit(128)
+                        .hint_text("Master password")
+                        .margin(egui::Margin::symmetric(10, 9))
+                        .desired_width(f32::INFINITY),
+                );
+                let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let unlock = ui.add_enabled(!self.password.is_empty(), egui::Button::new("Unlock").min_size(size));
+                if (unlock.clicked() || entered) && !self.password.is_empty() {
+                    submit = Some(Zeroizing::new(self.password.as_str().to_owned()));
+                    self.password.zeroize();
+                }
+            });
+
+            ui.add_space(12.0);
+            if busy {
+                ui.add(egui::Spinner::new().color(p.accent));
             }
-            ui.add_space(10.0);
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut *self.password)
-                    .password(true)
-                    .char_limit(128)
-                    .hint_text("or master password")
-                    .desired_width(f32::INFINITY),
-            );
-            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui.button("Unlock").clicked() || entered) && !self.password.is_empty() {
-                submit = Some(Zeroizing::new(self.password.as_str().to_owned()));
-                self.password.zeroize();
+            if !self.message.is_empty() {
+                self.message_label(ui);
             }
         });
         if let Some(password) = submit {
@@ -145,54 +201,152 @@ impl App {
 
     fn unlocked_view(&mut self, ui: &mut egui::Ui) {
         let State::Unlocked(entries) = &self.state else { return };
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let p = theme::palette(ui);
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        let flashing = self.copied.filter(|(_, at)| at.elapsed() < COPIED_FLASH).map(|(index, _)| index);
         let mut lock = false;
         let mut chosen = None;
         let mut enter = false;
 
         ui.horizontal(|ui| {
-            lock = ui.button("Lock").clicked();
-            let field = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search").desired_width(f32::INFINITY));
-            if std::mem::take(&mut self.focus_search) {
-                field.request_focus();
-            }
-            enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                lock = ui.button("Lock").clicked();
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .hint_text("Search")
+                        .margin(egui::Margin::symmetric(10, 8))
+                        .desired_width(f32::INFINITY),
+                );
+                if std::mem::take(&mut self.focus_search) {
+                    field.request_focus();
+                }
+                enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            });
         });
-        ui.separator();
+        ui.add_space(4.0);
+        if !self.message.is_empty() {
+            self.message_label(ui);
+        }
 
         let query = self.search.trim().to_lowercase();
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            for entry in entries.iter().filter(|e| format!("{} {}", e.name, e.username).to_lowercase().contains(&query)) {
-                let (code, left) = match &entry.key {
-                    Ok(key) => {
-                        let (code, left) = key.code(now);
-                        (code, format!("{left}s"))
-                    }
-                    Err(_) => ("bad key".to_owned(), String::new()),
-                };
-                let label = format!("{}\n{}", entry.name, entry.username);
-                let button = egui::Button::new(label)
-                    .right_text(egui::RichText::new(format!("{code}  {left:>4}")).monospace().size(18.0))
-                    .wrap()
-                    .min_size(egui::vec2(ui.available_width(), 44.0));
-                let clicked = ui.add(button).clicked();
-                if (clicked || std::mem::take(&mut enter)) && entry.key.is_ok() {
-                    chosen = Some((code, entry.name.clone()));
+            let mut shown = 0;
+            for (index, entry) in entries.iter().enumerate() {
+                if !format!("{} {}", entry.name, entry.username).to_lowercase().contains(&query) {
+                    continue;
                 }
+                shown += 1;
+                let code = entry.key.as_ref().ok().map(|key| {
+                    let period = key.period();
+                    let (code, left) = key.code(now as u64);
+                    let fraction = (1.0 - (now % period as f64) / period as f64) as f32;
+                    (code, left, fraction)
+                });
+                let clicked = entry_row(ui, entry, code.as_ref(), flashing == Some(index));
+                if clicked || std::mem::take(&mut enter) {
+                    if let Some((code, ..)) = code {
+                        chosen = Some((index, code, entry.name.clone()));
+                    }
+                }
+            }
+            if shown == 0 && !entries.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(32.0);
+                    ui.label(egui::RichText::new("No matches").color(p.muted));
+                });
             }
         });
 
-        if let Some((code, name)) = chosen {
-            self.message = if self.clipboard.copy(&code) {
-                format!("Copied {name}. Clipboard clears in 30s.")
+        if let Some((index, code, name)) = chosen {
+            if self.clipboard.copy(&code) {
+                self.copied = Some((index, Instant::now()));
+                self.say(Tone::Success, format!("Copied {name}. Clipboard clears in 30s."));
             } else {
-                "Could not use the clipboard.".into()
-            };
+                self.say(Tone::Error, "Could not use the clipboard.");
+            }
         }
         if lock {
             self.lock();
         }
     }
+}
+
+/// Splits a code in two halves so it is easier to read and type.
+fn grouped(code: &str) -> String {
+    if code.len() < 6 {
+        return code.to_owned();
+    }
+    let (first, second) = code.split_at(code.len() / 2);
+    format!("{first} {second}")
+}
+
+/// One account: name on the left, code and countdown ring on the right.
+/// `code` is the code, the seconds left and the fraction of its life left.
+fn entry_row(ui: &mut egui::Ui, entry: &vault::Entry, code: Option<&(String, u64, f32)>, copied: bool) -> bool {
+    let p = theme::palette(ui);
+    let sense = if code.is_some() { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 60.0), sense);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, code.is_some(), format!("{} {}", entry.name, entry.username))
+    });
+    if !ui.is_rect_visible(rect) {
+        return response.clicked();
+    }
+
+    let active = code.is_some() && (response.hovered() || response.has_focus());
+    let border = if active || copied { p.accent } else { p.border };
+    let fill = if active { p.card_hover } else { p.card };
+    let painter = ui.painter();
+    painter.rect(rect, 10.0, fill, egui::Stroke::new(1.0, border), egui::StrokeKind::Inside);
+
+    let inner = rect.shrink2(egui::vec2(14.0, 0.0));
+    let right = match code {
+        Some((code, left, fraction)) => {
+            let urgency = match left {
+                0..=5 => Some(p.danger),
+                6..=10 => Some(p.warning),
+                _ => None,
+            };
+            let center = egui::pos2(inner.right() - 14.0, rect.center().y);
+            painter.circle_stroke(center, 13.0, egui::Stroke::new(3.0, p.border));
+            theme::arc(painter, center, 13.0, *fraction, egui::Stroke::new(3.0, urgency.unwrap_or(p.accent)));
+            painter.text(center, egui::Align2::CENTER_CENTER, left, egui::FontId::proportional(11.0), p.muted);
+            painter
+                .text(
+                    egui::pos2(center.x - 26.0, rect.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    grouped(code),
+                    egui::FontId::monospace(22.0),
+                    urgency.unwrap_or(p.text),
+                )
+                .left()
+        }
+        None => painter
+            .text(inner.right_center(), egui::Align2::RIGHT_CENTER, "Invalid key", egui::FontId::proportional(13.0), p.danger)
+            .left(),
+    };
+
+    let width = (right - inner.left() - 12.0).max(0.0);
+    let line = |y: f32, text: &str, size: f32, color: egui::Color32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), egui::FontId::proportional(size), color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+        let galley = painter.layout_job(job);
+        painter.galley(egui::pos2(inner.left(), y - galley.size().y / 2.0), galley, color);
+    };
+    let (detail, detail_color) = if copied { ("✔ Copied", p.accent) } else { (entry.username.as_str(), p.muted) };
+    let name_color = if code.is_some() { p.text } else { p.muted };
+    if detail.is_empty() {
+        line(rect.center().y, &entry.name, 15.0, name_color);
+    } else {
+        line(rect.center().y - 9.0, &entry.name, 15.0, name_color);
+        line(rect.center().y + 11.0, detail, 12.0, detail_color);
+    }
+
+    let clicked = response.clicked();
+    if code.is_some() {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click to copy");
+    }
+    clicked
 }
 
 impl eframe::App for App {
@@ -211,35 +365,38 @@ impl eframe::App for App {
             let with_password = *with_password;
             match result.try_recv() {
                 Ok(Ok(loaded)) => {
-                    self.message = if loaded.entries.is_empty() {
-                        "No logins with an authenticator key found.".into()
+                    if loaded.entries.is_empty() {
+                        self.say(Tone::Info, "No logins with an authenticator key found.");
                     } else {
-                        loaded.warning.into()
-                    };
+                        self.say(Tone::Warning, loaded.warning);
+                    }
                     self.state = State::Unlocked(loaded.entries);
                     self.last_activity = SystemTime::now();
                     self.focus_search = true;
                 }
                 Ok(Err(error)) => {
                     self.state = State::Locked;
-                    self.message = if with_password { error } else { "Desktop unlock unavailable. Use your master password.".into() };
+                    if with_password {
+                        self.say(Tone::Error, error);
+                    } else {
+                        self.say(Tone::Warning, "Desktop unlock unavailable. Use your master password.");
+                    }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.state = State::Locked;
-                    self.message = "Unlock failed.".into();
+                    self.say(Tone::Error, "Unlock failed.");
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        ctx.request_repaint_after(Duration::from_millis(500));
+        // Often enough for the countdown rings to move smoothly.
+        let delay = if matches!(self.state, State::Unlocked(_)) { 100 } else { 500 };
+        ctx.request_repaint_after(Duration::from_millis(delay));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            if !self.message.is_empty() {
-                ui.label(&self.message);
-                ui.separator();
-            }
+        let frame = egui::Frame::central_panel(ui.style()).inner_margin(14);
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             if matches!(self.state, State::Unlocked(_)) {
                 self.unlocked_view(ui);
             } else {
@@ -254,5 +411,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default().with_inner_size([420.0, 600.0]).with_min_inner_size([340.0, 300.0]),
         ..Default::default()
     };
-    eframe::run_native("Authizi", options, Box::new(|_| Ok(Box::new(App::new()))))
+    eframe::run_native("Authizi", options, Box::new(|cc| {
+        theme::install(&cc.egui_ctx);
+        Ok(Box::new(App::new()))
+    }))
 }

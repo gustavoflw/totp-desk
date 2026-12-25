@@ -129,6 +129,11 @@ macro_rules! hmac {
 }
 
 impl Key {
+    /// How many seconds each code lasts.
+    pub fn period(&self) -> u64 {
+        self.period
+    }
+
     /// Returns the code at `unix_seconds` and how many seconds it stays valid.
     pub fn code(&self, unix_seconds: u64) -> (String, u64) {
         let counter = (unix_seconds / self.period).to_be_bytes();

@@ -38,7 +38,7 @@ is worth paying for, and it supports the people who build Bitwarden.
 
 ## Download
 
-Builds are published on the [Releases page](https://github.com/gustavoflw/authizi/releases).
+Builds are published on the [Releases page](https://github.com/gwinlabs/authizi/releases).
 If it is empty, no release has been published yet: build from source below.
 
 | Platform | File |
@@ -66,7 +66,7 @@ Then add an **Authenticator key** to a login in Bitwarden.
 ### macOS
 
 ```sh
-git clone https://github.com/gustavoflw/authizi.git
+git clone https://github.com/gwinlabs/authizi.git
 cd authizi
 ./scripts/bundle-mac.sh
 open "target/Authizi.app"
