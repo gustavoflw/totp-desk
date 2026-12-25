@@ -2,6 +2,7 @@
 
 mod import;
 mod import_view;
+mod matching;
 mod theme;
 mod totp;
 mod vault;
@@ -99,6 +100,8 @@ enum Tone {
 
 struct App {
     state: State,
+    /// Every login's name and key, for matching scanned keys. Empty while locked.
+    logins: Vec<vault::Login>,
     /// The QR import screen, while it is open.
     import: Option<import_view::ImportView>,
     password: Zeroizing<String>,
@@ -116,6 +119,7 @@ impl App {
     fn new() -> Self {
         Self {
             state: State::Locked,
+            logins: Vec::new(),
             import: None,
             // Reserved up front so typing does not leave copies behind when the buffer grows.
             password: Zeroizing::new(String::with_capacity(256)),
@@ -139,6 +143,7 @@ impl App {
         self.search.clear();
         self.copied = None;
         self.import = None;
+        self.logins.clear();
         self.say(Tone::Info, "Locked.");
     }
 
@@ -427,7 +432,11 @@ impl eframe::App for App {
                     } else {
                         self.say(Tone::Warning, loaded.warning);
                     }
+                    self.logins = loaded.logins;
                     self.state = State::Unlocked(loaded.entries);
+                    if let Some(import) = &mut self.import {
+                        import.waiting_for_unlock = false;
+                    }
                     self.last_activity = SystemTime::now();
                     self.focus_search = true;
                 }
@@ -466,9 +475,17 @@ impl eframe::App for App {
             if let Some((label, left)) = self.clipboard.pending() {
                 clipboard_strip(ui, &label, left);
             }
-            if let Some(import) = &mut self.import {
-                if import.show(ui, &self.clipboard) {
-                    self.import = None;
+            let unlocked = matches!(self.state, State::Unlocked(_));
+            let mut reloaded = None;
+            if let Some(import) = self.import.as_mut().filter(|i| unlocked || !i.waiting_for_unlock) {
+                match import.show(ui, &self.clipboard, unlocked.then_some(self.logins.as_slice())) {
+                    import_view::Event::None => {}
+                    import_view::Event::Close => self.import = None,
+                    import_view::Event::Reloaded(loaded) => reloaded = Some(loaded),
+                }
+                if let Some(loaded) = reloaded {
+                    self.logins = loaded.logins;
+                    self.state = State::Unlocked(loaded.entries);
                 }
             } else if matches!(self.state, State::Unlocked(_)) {
                 self.unlocked_view(ui);

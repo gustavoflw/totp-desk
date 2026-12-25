@@ -1,8 +1,10 @@
 //! Everything that talks to the official Bitwarden CLI.
 //! Secrets go to the CLI through environment variables, never command arguments.
 use crate::totp::{Key, parse_key};
-use serde_json::Value;
-use std::io::Read;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use serde_json::{Value, json};
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -17,8 +19,22 @@ pub struct Entry {
     pub key: Result<Key, &'static str>,
 }
 
+/// What matching needs to know about a login. Never its password.
+pub struct Login {
+    pub id: String,
+    pub name: String,
+    pub username: String,
+    /// Host names of its websites.
+    pub hosts: Vec<String>,
+    /// The authenticator key exactly as stored.
+    pub totp: Option<Zeroizing<String>>,
+    /// Changes whenever the item does.
+    pub revision: String,
+}
+
 pub struct Loaded {
     pub entries: Vec<Entry>,
+    pub logins: Vec<Login>,
     pub warning: &'static str,
 }
 
@@ -54,6 +70,17 @@ fn drain(mut pipe: impl Read + Send + 'static, prompted: Option<Arc<AtomicBool>>
 /// Runs the CLI and returns its trimmed output. `stop_on_prompt` kills it
 /// as soon as it asks for a password nobody can type.
 fn run(args: &[&str], env: &[(&str, &str)], seconds: u64, stop_on_prompt: bool) -> Result<Zeroizing<String>, String> {
+    run_with_input(args, None, env, seconds, stop_on_prompt)
+}
+
+/// `input` is written to the CLI's standard input, where other programs cannot read it.
+fn run_with_input(
+    args: &[&str],
+    input: Option<Zeroizing<String>>,
+    env: &[(&str, &str)],
+    seconds: u64,
+    stop_on_prompt: bool,
+) -> Result<Zeroizing<String>, String> {
     let mut command = Command::new(find_cli()?);
     // Apps opened from Finder get a short PATH, and a Homebrew `bw` needs `node` on it.
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -66,13 +93,19 @@ fn run(args: &[&str], env: &[(&str, &str)], seconds: u64, stop_on_prompt: bool) 
         .env_remove("BW_RESPONSE")
         .env_remove("BW_QUIET")
         .envs(env.iter().copied())
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // no console window
 
     let mut child = command.spawn().map_err(|e| format!("Could not start bw: {e}"))?;
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        // On its own thread so a CLI that never reads cannot stall the deadline below.
+        thread::spawn(move || {
+            let _ = stdin.write_all(input.as_bytes());
+        });
+    }
     let prompted = Arc::new(AtomicBool::new(false));
     let out = drain(child.stdout.take().expect("piped"), None);
     let err = drain(child.stderr.take().expect("piped"), stop_on_prompt.then(|| prompted.clone()));
@@ -115,22 +148,48 @@ fn unlock(password: &str) -> Result<Zeroizing<String>, String> {
     Ok(session)
 }
 
-/// Keeps only logins that have an authenticator key; passwords are dropped here.
-fn to_entries(json: &str) -> Result<Vec<Entry>, String> {
-    let items: Vec<Value> = serde_json::from_str(json).map_err(|_| "Could not read the vault list")?;
-    let mut entries: Vec<Entry> = items
-        .iter()
-        .filter_map(|item| {
-            let raw = item["login"]["totp"].as_str().filter(|s| !s.is_empty())?;
-            Some(Entry {
-                name: item["name"].as_str().unwrap_or("(no name)").to_owned(),
-                username: item["login"]["username"].as_str().unwrap_or("").to_owned(),
-                key: parse_key(raw),
-            })
-        })
-        .collect();
+fn items(json: &str) -> Result<Vec<Value>, String> {
+    serde_json::from_str(json).map_err(|_| "Could not read the vault list".into())
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or("").to_owned()
+}
+
+/// The host name in an address such as `https://user@login.example.com:443/path`.
+fn host(uri: &str) -> Option<String> {
+    let rest = uri.split_once("://").map_or(uri, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?.split(':').next()?;
+    host.contains('.').then(|| host.to_ascii_lowercase())
+}
+
+/// Sorts logins into the list shown and what matching needs; passwords are dropped here.
+fn to_loaded(json: &str, warning: &'static str) -> Result<Loaded, String> {
+    let (mut entries, mut logins) = (Vec::new(), Vec::new());
+    for item in items(json)? {
+        let login = &item["login"];
+        if !login.is_object() {
+            continue;
+        }
+        let name = item["name"].as_str().unwrap_or("(no name)").to_owned();
+        let username = text(&login["username"]);
+        let totp = login["totp"].as_str().filter(|s| !s.is_empty());
+        if let Some(raw) = totp {
+            entries.push(Entry { name: name.clone(), username: username.clone(), key: parse_key(raw) });
+        }
+        logins.push(Login {
+            id: text(&item["id"]),
+            name,
+            username,
+            hosts: login["uris"].as_array().into_iter().flatten().filter_map(|u| host(u["uri"].as_str()?)).collect(),
+            totp: totp.map(|raw| Zeroizing::new(raw.to_owned())),
+            revision: text(&item["revisionDate"]),
+        });
+    }
     entries.sort_by_key(|e| e.name.to_lowercase());
-    Ok(entries)
+    logins.sort_by_key(|l| l.name.to_lowercase());
+    Ok(Loaded { entries, logins, warning })
 }
 
 pub fn load(password: &str) -> Result<Loaded, String> {
@@ -141,7 +200,122 @@ pub fn load(password: &str) -> Result<Loaded, String> {
         Err(_) => "Could not sync. Showing the last synced copy.",
     };
     let json = run(&["list", "items"], &env, 60, false)?;
-    Ok(Loaded { entries: to_entries(&json)?, warning })
+    to_loaded(&json, warning)
+}
+
+pub enum Target {
+    /// `revision` is what the person saw when choosing this login.
+    Existing { id: String, revision: String },
+    New { name: String, username: String },
+}
+
+/// One authenticator key to put into one login.
+pub struct Change {
+    pub target: Target,
+    /// An `otpauth://` link.
+    pub key: Zeroizing<String>,
+    /// Whether the person agreed to replace a different key.
+    pub replace: bool,
+}
+
+const PREVIOUS_KEY: &str = "Previous authenticator key";
+
+/// Sets the key on a login as the CLI returned it. Everything else stays as it was.
+fn set_key(item: &mut Value, revision: &str, key: &str, replace: bool) -> Result<(), String> {
+    if !item["login"].is_object() {
+        return Err("Not a login".into());
+    }
+    if item["revisionDate"].as_str().unwrap_or("") != revision {
+        return Err("Changed in Bitwarden since it was loaded. Choose it again.".into());
+    }
+    if item["viewPassword"] == Value::Bool(false) {
+        return Err("Your organization does not let you see this login's secrets".into());
+    }
+    let old = item["login"]["totp"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    if let Some(old) = old {
+        if !replace {
+            return Err("This login already has a different key".into());
+        }
+        let kept = json!({ "name": PREVIOUS_KEY, "value": old, "type": 1, "linkedId": null });
+        match item["fields"].as_array_mut() {
+            Some(fields) => fields.push(kept),
+            None => item["fields"] = json!([kept]),
+        }
+    }
+    item["login"]["totp"] = key.into();
+    Ok(())
+}
+
+fn new_login(name: &str, username: &str, key: &str) -> Value {
+    json!({
+        "type": 1, "name": name, "notes": null, "favorite": false, "fields": [], "reprompt": 0,
+        "organizationId": null, "collectionIds": null, "folderId": null,
+        "login": { "uris": [], "username": username, "password": null, "totp": key },
+    })
+}
+
+/// Whether the saved item holds what was sent, including what should not have changed.
+fn kept_everything(sent: &Value, saved: &Value) -> bool {
+    let count = |item: &Value, pointer: &str| item.pointer(pointer).and_then(Value::as_array).map_or(0, Vec::len);
+    ["/login/totp", "/login/password", "/login/username", "/name", "/notes"]
+        .iter()
+        .all(|p| sent.pointer(p) == saved.pointer(p))
+        && ["/login/uris", "/login/fido2Credentials", "/fields", "/attachments"]
+            .iter()
+            .all(|p| count(sent, p) == count(saved, p))
+}
+
+/// The CLI takes items as base64 text.
+fn encode(item: &Value) -> Zeroizing<String> {
+    let json = Zeroizing::new(item.to_string());
+    Zeroizing::new(STANDARD.encode(json.as_bytes()))
+}
+
+type Cli<'a> = dyn Fn(&[&str], Option<Zeroizing<String>>) -> Result<Zeroizing<String>, String> + 'a;
+
+fn parse(json: &str) -> Result<Value, String> {
+    serde_json::from_str(json).map_err(|_| "Could not read what bw returned".into())
+}
+
+fn apply(cli: &Cli, change: &Change) -> Result<(), String> {
+    let (sent, id) = match &change.target {
+        Target::Existing { id, revision } => {
+            let mut item = parse(&cli(&["get", "item", id], None)?)?;
+            set_key(&mut item, revision, &change.key, change.replace)?;
+            cli(&["edit", "item", id], Some(encode(&item)))?;
+            (item, id.clone())
+        }
+        Target::New { name, username } => {
+            let item = new_login(name, username, &change.key);
+            let made = parse(&cli(&["create", "item"], Some(encode(&item)))?)?;
+            let id = made["id"].as_str().ok_or("bw did not say which item it created")?.to_owned();
+            (item, id)
+        }
+    };
+    let saved = parse(&cli(&["get", "item", &id], None)?)?;
+    if !kept_everything(&sent, &saved) {
+        return Err("Saved, but it does not read back as expected. Check this login in Bitwarden.".into());
+    }
+    Ok(())
+}
+
+pub struct Saved {
+    /// One result for each change, in order.
+    pub results: Vec<Result<(), String>>,
+    /// The vault as it is afterwards, if it could be read.
+    pub loaded: Option<Loaded>,
+}
+
+/// Unlocks, syncs and applies the changes one at a time. The session is not kept.
+/// Nothing is written unless the sync works, so no newer edit gets overwritten.
+pub fn save(password: &str, changes: &[Change]) -> Result<Saved, String> {
+    let session = unlock(password)?;
+    let env = [("BW_SESSION", session.as_str()), ("BW_NOINTERACTION", "true")];
+    run(&["sync"], &env, 30, false).map_err(|e| format!("Could not sync, so nothing was saved: {e}"))?;
+    let cli = |args: &[&str], input| run_with_input(args, input, &env, 60, false);
+    let results = changes.iter().map(|change| apply(&cli, change)).collect();
+    let loaded = run(&["list", "items"], &env, 60, false).and_then(|json| to_loaded(&json, "")).ok();
+    Ok(Saved { results, loaded })
 }
 
 #[cfg(all(test, unix))]
@@ -152,10 +326,121 @@ mod tests {
     fn loads_only_logins_with_a_key() {
         // SAFETY: this is the only test that touches the environment.
         unsafe { std::env::set_var("BW_PATH", concat!(env!("CARGO_MANIFEST_DIR"), "/demo/fake-bw.sh")) };
+        let dir = std::env::temp_dir().join(format!("authizi-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // SAFETY: as above.
+        unsafe { std::env::set_var("FAKE_BW_DIR", &dir) };
         for password in ["", "demo"] {
             let names: Vec<String> = load(password).unwrap().entries.into_iter().map(|e| e.name).collect();
             assert_eq!(names, ["Broken Entry", "Example Bank", "Example Mail"]);
         }
         assert_eq!(load("wrong").err().unwrap(), "Invalid master password.");
+
+        // Saving goes through the real process handling, including standard input.
+        let plain = load("demo").unwrap().logins.into_iter().find(|l| l.name == "No 2FA Here").unwrap();
+        let change = |target| Change { target, key: Zeroizing::new("GEZDGNBVGY3TQOJQ".into()), replace: false };
+        let changes = [
+            change(Target::Existing { id: plain.id, revision: plain.revision }),
+            change(Target::New { name: "Added".into(), username: "me".into() }),
+        ];
+        assert!(save("wrong", &changes).is_err());
+        let saved = save("demo", &changes).unwrap();
+        assert_eq!(saved.results, [Ok(()), Ok(())]);
+        assert_eq!(saved.loaded.unwrap().entries.len(), 5);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    const NEW: &str = "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP";
+
+    fn item(totp: Value) -> Value {
+        json!({
+            "id": "a", "revisionDate": "r1", "name": "Site", "notes": "n",
+            "fields": [{ "name": "pin", "value": "1", "type": 1 }],
+            "login": { "username": "me", "password": "pw", "totp": totp,
+                       "uris": [{ "uri": "https://example.com" }], "fido2Credentials": [{ "keyValue": "k" }] },
+        })
+    }
+
+    /// A CLI holding items in memory. `log` records the commands.
+    fn run_change(start: Value, change: Change) -> (Result<(), String>, Value, Vec<String>) {
+        let store = RefCell::new(HashMap::from([("a".to_owned(), start)]));
+        let log = RefCell::new(Vec::new());
+        let cli = |args: &[&str], input: Option<Zeroizing<String>>| {
+            log.borrow_mut().push(args.join(" "));
+            let decoded = input.map(|i| serde_json::from_slice::<Value>(&STANDARD.decode(i.as_bytes()).unwrap()).unwrap());
+            let mut store = store.borrow_mut();
+            let out = match args[0] {
+                "get" => store[args[2]].clone(),
+                "edit" => {
+                    store.insert(args[2].to_owned(), decoded.unwrap());
+                    Value::Null
+                }
+                _ => {
+                    let mut made = decoded.unwrap();
+                    made["id"] = "b".into();
+                    store.insert("b".to_owned(), made.clone());
+                    made
+                }
+            };
+            Ok(Zeroizing::new(out.to_string()))
+        };
+        let result = apply(&cli, &change);
+        let after = store.borrow()["a"].clone();
+        (result, after, log.into_inner())
+    }
+
+    fn existing(revision: &str, replace: bool) -> Change {
+        let target = Target::Existing { id: "a".into(), revision: revision.into() };
+        Change { target, key: Zeroizing::new(NEW.into()), replace }
+    }
+
+    #[test]
+    fn adds_a_key_and_changes_nothing_else() {
+        let (result, after, log) = run_change(item(Value::Null), existing("r1", false));
+        assert_eq!(result, Ok(()));
+        assert_eq!(after, item(NEW.into()));
+        assert_eq!(log, ["get item a", "edit item a", "get item a"]);
+    }
+
+    #[test]
+    fn never_overwrites_without_permission() {
+        for change in [existing("r1", false), existing("old", true)] {
+            let (result, after, log) = run_change(item("OLDKEY".into()), change);
+            assert!(result.is_err());
+            assert_eq!(after, item("OLDKEY".into()));
+            assert_eq!(log, ["get item a"], "nothing may be written");
+        }
+    }
+
+    #[test]
+    fn keeps_a_replaced_key_on_the_item() {
+        let (result, after, _) = run_change(item("OLDKEY".into()), existing("r1", true));
+        assert_eq!(result, Ok(()));
+        assert_eq!(after["login"]["totp"], NEW);
+        assert_eq!(after["fields"][0]["name"], "pin");
+        assert_eq!((&after["fields"][1]["name"], &after["fields"][1]["value"]), (&json!(PREVIOUS_KEY), &json!("OLDKEY")));
+    }
+
+    #[test]
+    fn creates_a_login() {
+        let target = Target::New { name: "Other".into(), username: "me".into() };
+        let change = Change { target, key: Zeroizing::new(NEW.into()), replace: false };
+        let (result, _, log) = run_change(item(Value::Null), change);
+        assert_eq!(result, Ok(()));
+        assert_eq!(log, ["create item", "get item b"]);
+    }
+
+    #[test]
+    fn reads_host_names() {
+        assert_eq!(host("https://me@Login.Example.com:443/a?b"), Some("login.example.com".into()));
+        assert_eq!(host("example.com/path"), Some("example.com".into()));
+        assert_eq!(host("androidapp"), None);
     }
 }

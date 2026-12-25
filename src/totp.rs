@@ -66,6 +66,15 @@ pub fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn percent_encode(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'@' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 /// Accepts what Bitwarden's "Authenticator key" field accepts:
 /// a bare base32 key, an otpauth://totp/ link, or steam://KEY.
 pub fn parse_key(raw: &str) -> Result<Key, &'static str> {
@@ -129,6 +138,21 @@ macro_rules! hmac {
 }
 
 impl Key {
+    /// The key as a link Bitwarden accepts, keeping every setting.
+    pub fn link(&self, issuer: &str, account: &str, secret: &str) -> Zeroizing<String> {
+        let algorithm = match self.algorithm {
+            Algorithm::Sha1 => "SHA1",
+            Algorithm::Sha256 => "SHA256",
+            Algorithm::Sha512 => "SHA512",
+        };
+        let (issuer, account) = (percent_encode(issuer), percent_encode(account));
+        let separator = if issuer.is_empty() { "" } else { ":" };
+        Zeroizing::new(format!(
+            "otpauth://totp/{issuer}{separator}{account}?secret={secret}&issuer={issuer}&algorithm={algorithm}&digits={}&period={}",
+            self.digits, self.period
+        ))
+    }
+
     /// Whether both keys always produce the same codes.
     pub fn same_as(&self, other: &Key) -> bool {
         *self.secret == *other.secret

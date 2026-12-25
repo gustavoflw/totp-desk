@@ -39,10 +39,18 @@ is worth paying for, and it supports the people who build Bitwarden.
 
 ## Importing from QR codes
 
-Click **Import**, then choose, paste or drop images. Authizi lists the keys it finds with their current codes,
-so you can copy a key into the **Authenticator key** field in Bitwarden. It does not change your vault.
+Click **Import**, then choose, paste or drop images. Authizi lists the keys it finds with their current codes.
 
-The images contain your keys: delete them when you are done. Camera scanning is not available yet.
+With the vault unlocked, it suggests which Bitwarden login each key belongs to. Nothing is written until you
+review the changes, unlock again and confirm:
+
+- A login is preselected only when its website and username both match and nothing else does.
+- A login that already has a different key is left alone unless you choose to replace it. The old key is then
+  kept on the item, in a hidden field named *Previous authenticator key*.
+- If Authizi cannot sync, or the item changed since it was loaded, nothing is written to it.
+
+You can also create a new login, or copy a key and paste it into Bitwarden yourself. The images contain your
+keys: delete them when you are done. Camera scanning is not available yet.
 
 ## Download
 
@@ -101,7 +109,8 @@ cargo build --release
 | | |
 |---|---|
 | **In memory** | Names, usernames and authenticator keys. Passwords are discarded after loading, though not overwritten. |
-| **On disk** | The app writes nothing itself. |
+| **On disk** | The app writes no files itself. |
+| **Your vault** | Changed only when you confirm an import. The session used to save is not kept. |
 | **QR images** | Read on your computer. Imported keys stay in memory until you press Back or the app locks. |
 | **Network** | None of its own. The Bitwarden CLI syncs your vault. |
 | **Locking** | After 5 minutes without input in the window, including time asleep. It does **not** lock the moment your screen locks. |
@@ -117,6 +126,7 @@ This code has not had a security audit.
 ```sh
 cargo test                           # RFC 6238 test values and a fake CLI
 BW_PATH=demo/fake-bw.sh cargo run    # made-up data, master password: demo
+# Add FAKE_BW_EXTRA=1 for logins that match the sample accounts of a QR export.
 ```
 
 ## License
