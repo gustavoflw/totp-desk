@@ -33,18 +33,18 @@ jobs:
         run: |
           cargo build --release --locked --target aarch64-apple-darwin
           cargo build --release --locked --target x86_64-apple-darwin
-          lipo -create -output target/totp-desk-universal \
-            target/aarch64-apple-darwin/release/totp-desk \
-            target/x86_64-apple-darwin/release/totp-desk
-          BIN=target/totp-desk-universal ./scripts/bundle-mac.sh
-          app="target/TOTP Desk.app"
+          lipo -create -output target/authizi-universal \
+            target/aarch64-apple-darwin/release/authizi \
+            target/x86_64-apple-darwin/release/authizi
+          BIN=target/authizi-universal ./scripts/bundle-mac.sh
+          app="target/Authizi.app"
           codesign --verify --strict "$app"
-          lipo -info "$app/Contents/MacOS/totp-desk"
-          ditto -c -k --keepParent "$app" totp-desk-macos-universal.zip
+          lipo -info "$app/Contents/MacOS/authizi"
+          ditto -c -k --keepParent "$app" authizi-macos-universal.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos
-          path: totp-desk-macos-universal.zip
+          path: authizi-macos-universal.zip
           if-no-files-found: error
 
   windows:
@@ -63,11 +63,11 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-
       - run: cargo test --locked --release
       - run: cargo build --release --locked
-      - run: Compress-Archive -Path target/release/totp-desk.exe, LICENSE, README.md -DestinationPath totp-desk-windows-x64.zip
+      - run: Compress-Archive -Path target/release/authizi.exe, LICENSE, README.md -DestinationPath authizi-windows-x64.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
-          path: totp-desk-windows-x64.zip
+          path: authizi-windows-x64.zip
           if-no-files-found: error
 
   linux:
@@ -108,12 +108,12 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           status=0
-          xvfb-run -a timeout 10 target/totp-desk-linux-x86_64.AppImage || status=$?
+          xvfb-run -a timeout 10 target/authizi-linux-x86_64.AppImage || status=$?
           test "$status" -eq 124
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux
-          path: target/totp-desk-linux-x86_64.AppImage
+          path: target/authizi-linux-x86_64.AppImage
           if-no-files-found: error
 
   release:
