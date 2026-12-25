@@ -270,6 +270,11 @@ pub fn read_image(image: &DynamicImage) -> Vec<QrText> {
     Vec::new()
 }
 
+/// A quick single pass, for camera pictures that will be followed by more.
+pub fn scan_frame(gray: &GrayImage) -> Vec<QrText> {
+    detect(gray)
+}
+
 fn detect(gray: &GrayImage) -> Vec<QrText> {
     let (width, height) = (gray.width() as usize, gray.height() as usize);
     rqrr::PreparedImage::prepare_from_greyscale(width, height, |x, y| gray.get_pixel(x as u32, y as u32).0[0])
