@@ -2,7 +2,7 @@
 # Stand-in for the Bitwarden CLI with made-up data. Used by the tests and the demo.
 case "$1" in
   unlock)
-    if [ "$3" = "--passwordenv" ] && [ "$TOTP_DESK_PASSWORD" != demo ]; then
+    if [ "$3" = "--passwordenv" ] && [ "$AUTHIZI_PASSWORD" != demo ]; then
       echo "Invalid master password." >&2
       exit 1
     fi

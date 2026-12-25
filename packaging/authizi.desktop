@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=TOTP Desk
+Name=Authizi
 Comment=2FA codes from your own Bitwarden vault
-Exec=totp-desk
-Icon=totp-desk
+Exec=authizi
+Icon=authizi
 Categories=Utility;Security;
 Terminal=false

@@ -1,8 +1,8 @@
 <div align="center">
 
-# 🔐 TOTP Desk
+# 🔐 Authizi
 
-**Your Bitwarden 2FA codes, one click away on your desktop.**
+**Your Bitwarden 2FA codes, one click away. A desktop alternative to Google Authenticator.**
 
 A small native app written in Rust.
 
@@ -10,7 +10,7 @@ A small native app written in Rust.
 ![Rust](https://img.shields.io/badge/rust-2024-orange)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
 
-<img src="docs/screenshot.jpg" width="360" alt="TOTP Desk listing codes for made-up demo accounts">
+<img src="docs/screenshot.jpg" width="360" alt="Authizi listing codes for made-up demo accounts">
 
 </div>
 
@@ -22,7 +22,7 @@ A small native app written in Rust.
 The free Bitwarden plan lets you keep your passwords, but it does not generate 2FA codes for them. That is a
 Premium feature. So the codes end up in a phone app, and every login means reaching for the phone.
 
-TOTP Desk fills that gap for personal use: it reads the **Authenticator key** you saved in your own vault,
+Authizi fills that gap for personal use: it reads the **Authenticator key** you saved in your own vault,
 through the official Bitwarden CLI, and calculates the code on your computer.
 
 If you want autofill, mobile support and a maintained product, [Bitwarden Premium](https://bitwarden.com/pricing/)
@@ -38,20 +38,20 @@ is worth paying for, and it supports the people who build Bitwarden.
 
 ## Download
 
-Builds are published on the [Releases page](https://github.com/gustavoflw/totp-desk/releases).
+Builds are published on the [Releases page](https://github.com/gustavoflw/authizi/releases).
 If it is empty, no release has been published yet: build from source below.
 
 | Platform | File |
 |---|---|
-| macOS (Apple Silicon and Intel) | `totp-desk-macos-universal.zip` |
-| Windows (x64) | `totp-desk-windows-x64.zip` |
-| Linux (x86_64) | `totp-desk-linux-x86_64.AppImage` |
+| macOS (Apple Silicon and Intel) | `authizi-macos-universal.zip` |
+| Windows (x64) | `authizi-windows-x64.zip` |
+| Linux (x86_64) | `authizi-linux-x86_64.AppImage` |
 
 The builds are not signed by a registered developer:
 
 - **macOS:** open the app once, then allow it under System Settings > Privacy & Security > Open Anyway.
 - **Windows:** if SmartScreen warns, choose More info > Run anyway.
-- **Linux:** run `chmod +x totp-desk-linux-x86_64.AppImage` first.
+- **Linux:** run `chmod +x authizi-linux-x86_64.AppImage` first.
 
 ## Getting started
 
@@ -66,10 +66,10 @@ Then add an **Authenticator key** to a login in Bitwarden.
 ### macOS
 
 ```sh
-git clone https://github.com/gustavoflw/totp-desk.git
-cd totp-desk
+git clone https://github.com/gustavoflw/authizi.git
+cd authizi
 ./scripts/bundle-mac.sh
-open "target/TOTP Desk.app"
+open "target/Authizi.app"
 ```
 
 ### Windows (untested)
@@ -78,14 +78,14 @@ open "target/TOTP Desk.app"
 cargo build --release
 ```
 
-Run `target\release\totp-desk.exe`. Put the standalone `bw.exe` on your `PATH`, or set `BW_PATH` to it.
+Run `target\release\authizi.exe`. Put the standalone `bw.exe` on your `PATH`, or set `BW_PATH` to it.
 The npm-installed `bw.cmd` is not supported.
 
 ### Linux
 
 ```sh
 cargo build --release
-./target/release/totp-desk
+./target/release/authizi
 ```
 
 ## Security

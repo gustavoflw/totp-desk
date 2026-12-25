@@ -254,5 +254,5 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default().with_inner_size([420.0, 600.0]).with_min_inner_size([340.0, 300.0]),
         ..Default::default()
     };
-    eframe::run_native("TOTP Desk", options, Box::new(|_| Ok(Box::new(App::new()))))
+    eframe::run_native("Authizi", options, Box::new(|_| Ok(Box::new(App::new()))))
 }

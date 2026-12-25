@@ -106,8 +106,8 @@ fn unlock(password: &str) -> Result<Zeroizing<String>, String> {
     let session = if password.is_empty() {
         run(&["unlock", "--raw"], &[("BW_NOINTERACTION", "false")], 60, true)?
     } else {
-        let env = [("TOTP_DESK_PASSWORD", password), ("BW_NOINTERACTION", "true")];
-        run(&["unlock", "--raw", "--passwordenv", "TOTP_DESK_PASSWORD"], &env, 60, false)?
+        let env = [("AUTHIZI_PASSWORD", password), ("BW_NOINTERACTION", "true")];
+        run(&["unlock", "--raw", "--passwordenv", "AUTHIZI_PASSWORD"], &env, 60, false)?
     };
     if session.is_empty() {
         return Err("Could not unlock".into());
