@@ -70,6 +70,13 @@ pub struct ImportView {
 }
 
 impl ImportView {
+    /// Called when the window is hidden: the camera goes off and keys are covered again.
+    pub fn hide(&mut self) {
+        self.camera = None;
+        self.revealed.clear();
+        self.password.zeroize();
+    }
+
     pub fn read_files(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
         if !paths.is_empty() {
             self.start(ctx, move || paths.iter().map(|path| read_file(path)).collect());

@@ -37,6 +37,7 @@ is worth paying for, and it supports the people who build Bitwarden.
 - 🧹 Clipboard cleared after 30 seconds, with a countdown on screen
 - 📷 Import from Google Authenticator (or a website's 2FA setup code) by camera or from an image
 - 🔒 Auto-lock after 5 minutes, and when the screen locks
+- 📌 Hangs from the menu bar (macOS) or system tray (Windows) icon, or works as an ordinary window, and can start when you log in
 
 ## Importing from Google Authenticator
 
@@ -71,6 +72,19 @@ The builds are not signed by a registered developer:
 - **macOS:** drag Authizi onto the Applications folder, open it once, then allow it under System Settings > Privacy & Security > Open Anyway.
 - **Windows:** if SmartScreen warns, choose More info > Run anyway.
 - **Linux:** run `chmod +x authizi-linux-x86_64.AppImage` first.
+
+## Running in the tray
+
+On macOS and Windows the window hangs from its icon: click the icon to open it, and click elsewhere or press
+Escape to put it away. It stays open while unlocking or importing. Right-click the icon for the menu.
+
+Turn **Attach the window** off in Settings for an ordinary window, which can optionally keep running behind the icon
+when closed. On Linux the ordinary window is the default, because most desktops do not let an app place its own window.
+
+With **Start when I log in** on, Authizi starts locked, and out of sight if it has an icon.
+Started this way it does not see your shell's `PATH`: it finds `bw` in the usual Homebrew folders, but not one
+installed elsewhere, such as through nvm. On Linux the tray needs a desktop that shows status icons (GNOME needs an
+extension), and the tray has not been tried on Windows or Linux.
 
 ## Getting started
 
@@ -112,11 +126,12 @@ cargo build --release
 | | |
 |---|---|
 | **In memory** | Names, usernames and authenticator keys. Passwords are skipped while loading. The buffers holding the CLI's output are wiped, but copies made by the UI and by parsing while saving may not be. |
-| **On disk** | The app writes no files itself. |
+| **On disk** | Nothing secret. A settings file for the tray choice, a lock file so only one copy sits in the tray, and, if you turn on starting at login, one entry telling your system to do so. |
 | **Your vault** | Changed only when you confirm an import. |
 | **CLI session** | The CLI is locked again after each load or save, which also ends a `bw` session you have open in a terminal. Quitting in the middle of one can leave it unlocked. |
 | **Camera and images** | Read on your computer; camera pictures are not saved. Imported keys stay in memory until you press Back or the app locks. |
 | **Network** | None of its own. The Bitwarden CLI syncs your vault. |
+| **In the tray** | Closing the window hides it and turns off the camera. An unlocked vault stays unlocked until it locks as usual. |
 | **Locking** | After 5 minutes without input in the window, including time asleep, and when the screen locks. On Linux, only if your desktop reports the lock to systemd. |
 | **Clipboard** | Cleared after 30 seconds and on quit. History tools are asked not to keep it, but not all of them listen. |
 | **Screen capture** | The window asks to be left out of screenshots and sharing. Newer macOS capture tools ignore this, and Linux has no such option. |

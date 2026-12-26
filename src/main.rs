@@ -1,13 +1,18 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod autostart;
+mod background;
 mod camera;
 mod import;
 mod import_view;
 mod matching;
 mod screen_lock;
+mod settings;
 mod theme;
 mod totp;
+mod tray;
 mod vault;
+mod window;
 
 use eframe::egui;
 use std::cell::RefCell;
@@ -143,6 +148,7 @@ struct App {
     clipboard: Clipboard,
     /// Set by the screen lock watcher.
     screen_locked: Arc<AtomicBool>,
+    background: background::Background,
 }
 
 impl App {
@@ -164,6 +170,7 @@ impl App {
             focus_search: false,
             clipboard: Clipboard::default(),
             screen_locked: Arc::default(),
+            background: Default::default(),
         }
     }
 
@@ -289,6 +296,10 @@ impl App {
             if !busy && ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.import = Some(Default::default());
             }
+            let settings = egui::Button::new("⚙ Settings").frame(false);
+            if !busy && ui.add(settings).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.background.open_settings();
+            }
         });
         if let Some(password) = submit {
             self.unlock(ui.ctx(), password);
@@ -303,6 +314,7 @@ impl App {
         let mut lock = false;
         let mut import = false;
         let mut refresh = false;
+        let mut settings = false;
         let refreshing = self.refreshing.is_some();
         let mut chosen = None;
         let mut enter = false;
@@ -316,6 +328,7 @@ impl App {
                     .add(egui::Button::new((mark, "Import")))
                     .on_hover_text("Import accounts from Google Authenticator")
                     .clicked();
+                settings = ui.add(egui::Button::new("⚙")).on_hover_text("Settings").clicked();
                 let arrow = theme::icon(14.0, theme::refresh);
                 let button = ui.add_enabled(!refreshing, egui::Button::new(arrow));
                 button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !refreshing, "Refresh"));
@@ -373,6 +386,9 @@ impl App {
             } else {
                 self.say(Tone::Error, "Could not use the clipboard.");
             }
+        }
+        if settings {
+            self.background.open_settings();
         }
         if refresh {
             self.refresh(ui.ctx());
@@ -528,6 +544,7 @@ fn entry_row(ui: &mut egui::Ui, entry: &vault::Entry, code: Option<&(String, u64
 impl eframe::App for App {
     // Runs before drawing, including while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.run_in_background(ctx);
         let screen_locked = self.screen_locked.swap(false, Ordering::Relaxed);
         if screen_locked && (!matches!(self.state, State::Locked) || self.import.is_some() || !self.password.is_empty()) {
             self.lock();
@@ -541,6 +558,7 @@ impl eframe::App for App {
             self.last_activity = SystemTime::now();
         }
 
+        let was_unlocking = matches!(self.state, State::Unlocking { .. });
         if let State::Unlocking { result, with_password } = &self.state {
             let with_password = *with_password;
             match result.try_recv() {
@@ -574,6 +592,10 @@ impl eframe::App for App {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
+        // The system's unlock prompt took the keyboard; take it back.
+        if was_unlocking && !matches!(self.state, State::Unlocking { .. }) {
+            self.background.refocus(ctx);
+        }
         let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
         if !dropped.is_empty() {
             self.import.get_or_insert_default().read_files(ctx, dropped);
@@ -585,7 +607,7 @@ impl eframe::App for App {
 
         // Often enough for the countdown rings to move smoothly.
         let counting = matches!(self.state, State::Unlocked(_)) || self.clipboard.pending().is_some();
-        let delay = if counting { 100 } else { 500 };
+        let delay = if counting && !self.background.hidden() { 100 } else { 500 };
         ctx.request_repaint_after(Duration::from_millis(delay));
     }
 
@@ -603,6 +625,8 @@ impl eframe::App for App {
             if let Some(open) = open {
                 Self::padlock_view(ui, open);
                 ui.ctx().request_repaint();
+            } else if self.background.settings.is_some() {
+                self.settings_view(ui);
             } else if let Some(import) = self.import.as_mut().filter(|i| unlocked || !i.waiting_for_unlock) {
                 match import.show(ui, &self.clipboard, unlocked.then_some(self.logins.as_slice())) {
                     import_view::Event::None => {}
@@ -639,6 +663,22 @@ fn window_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result {
+    let start_hidden = std::env::args().any(|arg| arg == autostart::HIDDEN);
+    let dir = settings::dir();
+    // While it lives in the tray, opening it again shows that copy instead of starting another.
+    let _lock = match dir.as_deref().map(window::claim) {
+        Some(window::Instance::Only(lock)) => lock,
+        Some(window::Instance::Another) => match dir.as_deref() {
+            Some(dir) if settings::load(dir).in_tray() => {
+                if !start_hidden {
+                    window::ask_to_show(dir);
+                }
+                return Ok(());
+            }
+            _ => None,
+        },
+        None => None,
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([420.0, 600.0])
@@ -655,6 +695,7 @@ fn main() -> eframe::Result {
         }
         let mut app = App::new();
         app.screen_locked = screen_lock::watch(cc.egui_ctx.clone());
+        app.background = background::Background::start(&cc.egui_ctx, dir, start_hidden);
         Ok(Box::new(app))
     }))
 }
@@ -712,5 +753,38 @@ mod tests {
             frame(&mut app, &ctx, &mut time, vec![key(egui::Key::Z, egui::Modifiers::COMMAND)]);
             assert!(app.password.is_empty());
         }
+    }
+
+    /// Where `label` was drawn.
+    fn find_text(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text().contains(label) => Some(text.visual_bounding_rect().center()),
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find_text(shape, label)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_click_opens_settings() {
+        let (mut app, ctx, mut time) = (App::new(), egui::Context::default(), 0.0);
+        theme::install(&ctx);
+        let mut draw = |app: &mut App, events| {
+            time += 0.1;
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 600.0));
+            let input = egui::RawInput { time: Some(time), focused: true, screen_rect: Some(screen), events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| app.locked_view(ui));
+            });
+            output.textures_delta.clear();
+            output.shapes
+        };
+        draw(&mut app, vec![]);
+        let shapes = draw(&mut app, vec![]);
+        let at = shapes.iter().find_map(|s| find_text(&s.shape, "Settings")).expect("no Settings link");
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        draw(&mut app, vec![egui::Event::PointerMoved(at)]);
+        draw(&mut app, vec![button(true)]);
+        draw(&mut app, vec![button(false)]);
+        assert!(app.background.settings.is_some());
     }
 }
