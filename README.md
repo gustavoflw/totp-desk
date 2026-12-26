@@ -19,107 +19,40 @@ A small native app written in Rust.
 
 ## Why this exists
 
-The free Bitwarden plan lets you keep your passwords, but it does not generate 2FA codes for them. That is a
-Premium feature. So the codes end up in a phone app, and every login means reaching for the phone.
-
-Authizi fills that gap for personal use: it reads the **Authenticator key** you saved in your own vault,
-through the official Bitwarden CLI, and calculates the code on your computer.
+The free Bitwarden plan stores your authenticator keys but does not generate codes from them. Authizi does, on your
+computer, through the official Bitwarden CLI, so logging in no longer means reaching for your phone.
 
 If you want autofill, mobile support and a maintained product, [Bitwarden Premium](https://bitwarden.com/pricing/)
 is worth paying for, and it supports the people who build Bitwarden.
 
 ## Features
 
-- 🔓 Unlock with your master password, or through the Bitwarden desktop app (Touch ID on macOS, Windows Hello on Windows, system authentication on Linux)
-- 🔎 Search, then click to copy (or press Enter for the first match)
-- 🔄 Refresh from Bitwarden after adding or changing a login
-- ⏱️ Live countdown for each code
-- 🧹 Clipboard cleared after 30 seconds, with a countdown on screen
-- 📷 Import from Google Authenticator (or a website's 2FA setup code) by camera or from an image
-- 🔒 Auto-lock after 5 minutes, and when the screen locks
-- 📌 Hangs from the menu bar (macOS) or system tray (Windows) icon, or works as an ordinary window, and can start when you log in
-
-## Importing from Google Authenticator
-
-In Google Authenticator, open the menu and choose **Transfer accounts > Export accounts**. In Authizi, click
-**Import**, then **Use camera**, or choose, paste or drop a picture of the QR code. A website's 2FA setup code works
-the same way. Authizi lists the keys it finds with their current codes.
-
-With the vault unlocked, it suggests which Bitwarden login each key belongs to. Nothing is written until you
-review the changes, unlock again and confirm:
-
-- A login is preselected only when its website and username both match and nothing else does.
-- A login that already has a different key is left alone unless you choose to replace it. The old key is then
-  kept on the item, in a hidden field named *Previous authenticator key*.
-- If Authizi cannot sync, or the item changed since it was loaded, nothing is written to it.
-
-You can also create a new login, or copy a key and paste it into Bitwarden yourself. The images contain your
-keys: delete them when you are done. Camera scanning has not been tried on Windows or Linux.
+- Unlock with your master password or through the Bitwarden desktop app (Touch ID, Windows Hello)
+- Search, then click or press Enter to copy; the clipboard is cleared after 30 seconds
+- Import from Google Authenticator or a website's setup QR code, by camera or image
+- Lives in the menu bar or system tray, or as an ordinary window; can start at login
+- Locks after 5 minutes and when the screen locks
 
 ## Download
 
-Builds are published on the [Releases page](https://github.com/gwinlabs/authizi/releases).
-If it is empty, no release has been published yet: build from source below.
-
-| Platform | File |
-|---|---|
-| macOS (Apple Silicon and Intel) | `authizi-macos-universal.dmg` |
-| Windows (x64) | `authizi-windows-x64.exe` |
-| Linux (x86_64) | `authizi-linux-x86_64.AppImage` |
-
+Get a build for macOS, Windows or Linux from the [Releases page](https://github.com/gwinlabs/authizi/releases).
 The builds are not signed by a registered developer:
 
-- **macOS:** drag Authizi onto the Applications folder, open it once, then allow it under System Settings > Privacy & Security > Open Anyway.
+- **macOS:** drag Authizi to Applications, open it once, then allow it under System Settings > Privacy & Security > Open Anyway.
 - **Windows:** if SmartScreen warns, choose More info > Run anyway.
 - **Linux:** run `chmod +x authizi-linux-x86_64.AppImage` first.
 
-## Running in the tray
-
-On macOS and Windows the window hangs from its icon: click the icon to open it, and click elsewhere or press
-Escape to put it away. It stays open while unlocking or importing. Right-click the icon for the menu.
-
-Turn **Attach the window** off in Settings for an ordinary window, which can optionally keep running behind the icon
-when closed. On Linux the ordinary window is the default, because most desktops do not let an app place its own window.
-
-With **Start when I log in** on, Authizi starts locked, and out of sight if it has an icon.
-Started this way it does not see your shell's `PATH`: it finds `bw` in the usual Homebrew folders, but not one
-installed elsewhere, such as through nvm. On Linux the tray needs a desktop that shows status icons (GNOME needs an
-extension), and the tray has not been tried on Windows or Linux.
-
 ## Getting started
 
-You need:
+You need the [Bitwarden CLI](https://bitwarden.com/help/cli/), logged in with `bw login`, and an **Authenticator key**
+saved on a login. The Bitwarden desktop app is only needed to unlock without typing your password.
 
-- The [Bitwarden CLI](https://bitwarden.com/help/cli/), already logged in with `bw login`
-- Optional, for unlocking without typing your password: the Bitwarden desktop app
-- To build from source: [Rust](https://rustup.rs) (or `brew install rust`)
+- On Windows, use the standalone `bw.exe` (on your `PATH`, or set `BW_PATH`); the npm `bw.cmd` is not supported.
+- Started at login, Authizi does not see your shell's `PATH`, so a `bw` installed through nvm is not found.
+- On Linux, the tray icon needs a desktop that shows status icons (GNOME needs an extension).
 
-Then add an **Authenticator key** to a login in Bitwarden.
-
-### macOS
-
-```sh
-git clone https://github.com/gwinlabs/authizi.git
-cd authizi
-./scripts/bundle-mac.sh
-open "target/Authizi.app"
-```
-
-### Windows (untested)
-
-```sh
-cargo build --release
-```
-
-Run `target\release\authizi.exe`. Put the standalone `bw.exe` on your `PATH`, or set `BW_PATH` to it.
-The npm-installed `bw.cmd` is not supported.
-
-### Linux
-
-```sh
-cargo build --release
-./target/release/authizi
-```
+To build from source, install [Rust](https://rustup.rs), then run `./scripts/bundle-mac.sh` on macOS
+(the app lands in `target/`) or `cargo build --release` on Windows and Linux.
 
 ## Security
 
