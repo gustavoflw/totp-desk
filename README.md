@@ -73,8 +73,6 @@ To build from source, install [Rust](https://rustup.rs), then run `./scripts/bun
 Keeping passwords and 2FA keys in one vault is convenient, but anyone who gets into it has both.
 Use a strong master password, and keep your Bitwarden account's own recovery code somewhere else.
 
-This code has not had a security audit.
-
 ## Development
 
 ```sh
