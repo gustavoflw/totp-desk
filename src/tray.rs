@@ -127,7 +127,12 @@ mod system {
             let width = f64::from(width);
             let right = (screen.origin.x + screen.size.width - width).max(screen.origin.x);
             let x = (icon.origin.x + (icon.size.width - width) / 2.0).clamp(screen.origin.x, right);
-            Some((x as f32, (first - icon.origin.y) as f32))
+            // The bottom of the menu bar. The icon's own height on screen is not to be trusted
+            // while the bar is still making room for it, so it counts only if the bar hides itself.
+            let frame = window.screen()?.frame();
+            let below_bar = screen.origin.y + screen.size.height;
+            let bottom = if below_bar < frame.origin.y + frame.size.height { below_bar } else { icon.origin.y };
+            Some((x as f32, (first - bottom) as f32))
         }
 
         /// The taskbar is usually at the bottom, so the window goes above the icon there.

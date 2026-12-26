@@ -100,6 +100,16 @@ mod mac {
         }
     }
 
+    /// Makes the window see-through while it is not yet where it belongs.
+    pub fn veil(veiled: bool) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        for window in NSApplication::sharedApplication(mtm).windows() {
+            if window.canBecomeKeyWindow() {
+                window.setAlphaValue(if veiled { 0.0 } else { 1.0 });
+            }
+        }
+    }
+
     /// Without a Dock icon, the app lives in the menu bar alone.
     pub fn show_in_dock(shown: bool) {
         let Some(mtm) = MainThreadMarker::new() else { return };
@@ -113,7 +123,7 @@ mod mac {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{activate, follow_desktop, on_reopen, show_in_dock};
+pub use mac::{activate, follow_desktop, on_reopen, show_in_dock, veil};
 
 #[cfg(not(target_os = "macos"))]
 pub fn activate() {}
@@ -126,3 +136,6 @@ pub fn on_reopen(_: Sends) {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn show_in_dock(_: bool) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn veil(_: bool) {}

@@ -68,6 +68,8 @@ impl Background {
         this.place_in = PLACING;
         // Before the window is up, so that it does not lose the keyboard later.
         window::show_in_dock(!this.attached());
+        // The window opens in the middle of the screen before it can be moved to the icon.
+        window::veil(this.attached());
         this.sends = Some((sends, receive));
         this
     }
@@ -167,8 +169,11 @@ impl App {
             self.background.place_in -= 1;
             if self.background.place_in == PLACING - 2 {
                 self.background.dress(ctx);
-            } else if self.background.place_in < PLACING - 2 && self.background.place(ctx) {
-                self.background.place_in = 0;
+            } else if self.background.place_in > 1 && self.background.place_in < PLACING - 2 && self.background.place(ctx) {
+                // One more frame for the move to happen before the window is revealed.
+                self.background.place_in = 1;
+            } else if self.background.place_in == 0 {
+                window::veil(false);
                 self.background.had_focus = false;
                 self.background.opened = Some(Instant::now());
                 self.background.refocus(ctx);
@@ -226,6 +231,10 @@ impl App {
         window::show_in_dock(!self.background.attached());
         self.background.place(ctx);
         self.background.opened = Some(Instant::now());
+        // A window hidden at login may not have been revealed yet.
+        if self.background.place_in == 0 {
+            window::veil(false);
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         window::activate();
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
