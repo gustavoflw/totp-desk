@@ -10,7 +10,7 @@ A small native app written in Rust.
 ![Rust](https://img.shields.io/badge/rust-2024-orange)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
 
-<img src="docs/screenshot.jpg" width="360" alt="Authizi listing codes for made-up demo accounts">
+<img src="docs/screenshot.jpg" width="900" alt="Authizi with made-up demo accounts: the unlock screen, the list of codes and the Google Authenticator import">
 
 </div>
 
