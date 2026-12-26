@@ -23,5 +23,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>NSCameraUsageDescription</key><string>Authizi uses the camera only to read QR codes you show it.</string>
 </dict></plist>
 PLIST
-codesign --force --sign - "$app"
+# The hardened runtime stops other programs injecting code into the app. It then needs
+# to be told that using the camera is intended.
+codesign --force --sign - --options runtime --entitlements packaging/authizi.entitlements "$app"
 echo "Built $app"

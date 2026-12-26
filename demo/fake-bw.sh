@@ -32,6 +32,9 @@ case "$1" in
     fi
     printf fake-session
     exit ;;
+  lock)
+    mkdir -p "$dir" && echo locked >> "$dir/locks"
+    exit ;;
 esac
 [ "$BW_SESSION" = fake-session ] || exit 1
 seed

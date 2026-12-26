@@ -36,7 +36,7 @@ is worth paying for, and it supports the people who build Bitwarden.
 - ⏱️ Live countdown for each code
 - 🧹 Clipboard cleared after 30 seconds, with a countdown on screen
 - 📷 Import from Google Authenticator (or a website's 2FA setup code) by camera or from an image
-- 🔒 Auto-lock after 5 minutes
+- 🔒 Auto-lock after 5 minutes, and when the screen locks
 
 ## Importing from Google Authenticator
 
@@ -111,13 +111,16 @@ cargo build --release
 
 | | |
 |---|---|
-| **In memory** | Names, usernames and authenticator keys. Passwords are discarded after loading, though not overwritten. |
+| **In memory** | Names, usernames and authenticator keys. Passwords are skipped while loading. The buffers holding the CLI's output are wiped, but copies made by the UI and by parsing while saving may not be. |
 | **On disk** | The app writes no files itself. |
-| **Your vault** | Changed only when you confirm an import. The session used to save is not kept. |
+| **Your vault** | Changed only when you confirm an import. |
+| **CLI session** | The CLI is locked again after each load or save, which also ends a `bw` session you have open in a terminal. Quitting in the middle of one can leave it unlocked. |
 | **Camera and images** | Read on your computer; camera pictures are not saved. Imported keys stay in memory until you press Back or the app locks. |
 | **Network** | None of its own. The Bitwarden CLI syncs your vault. |
-| **Locking** | After 5 minutes without input in the window, including time asleep. It does **not** lock the moment your screen locks. |
-| **Clipboard** | Cleared after 30 seconds and on quit. Clipboard history tools may still keep a copy. |
+| **Locking** | After 5 minutes without input in the window, including time asleep, and when the screen locks. On Linux, only if your desktop reports the lock to systemd. |
+| **Clipboard** | Cleared after 30 seconds and on quit. History tools are asked not to keep it, but not all of them listen. |
+| **Screen capture** | The window asks to be left out of screenshots and sharing. Newer macOS capture tools ignore this, and Linux has no such option. |
+| **Finding `bw`** | From `BW_PATH`, then `PATH`. Anyone who can change those for the app can have it run their program instead. |
 
 Keeping passwords and 2FA keys in one vault is convenient, but anyone who gets into it has both.
 Use a strong master password, and keep your Bitwarden account's own recovery code somewhere else.

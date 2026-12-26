@@ -45,7 +45,8 @@ fn base32_decode(text: &str) -> Result<Zeroizing<Vec<u8>>, &'static str> {
 }
 
 pub fn percent_decode(text: &str) -> String {
-    let mut out = Vec::new();
+    // Never longer than the input, so it does not move and leave copies behind.
+    let mut out = Zeroizing::new(Vec::with_capacity(text.len()));
     let mut rest = text.as_bytes();
     while let Some((&byte, tail)) = rest.split_first() {
         let hex = tail

@@ -4,7 +4,7 @@ use crate::import::{Collection, Found, QrText, read_file, read_image};
 use crate::matching::{Match, find};
 use crate::totp::parse_key;
 use crate::vault::{self, Change, Login, Saved, Target};
-use crate::{Clipboard, SYSTEM_UNLOCK, grouped, theme};
+use crate::{Clipboard, SYSTEM_UNLOCK, grouped, password_field, theme};
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -496,13 +496,7 @@ impl ImportView {
             self.password.zeroize();
             password = Some(Zeroizing::new(String::new()));
         }
-        ui.add(
-            egui::TextEdit::singleline(&mut *self.password)
-                .password(true)
-                .char_limit(128)
-                .hint_text("or Bitwarden master password")
-                .desired_width(f32::INFINITY),
-        );
+        password_field(ui, egui::TextEdit::singleline(&mut *self.password).hint_text("or Bitwarden master password"));
         let save = ui.add_enabled(!self.password.is_empty(), egui::Button::new("Save").min_size(size));
         if save.clicked() {
             password = Some(Zeroizing::new(self.password.as_str().to_owned()));

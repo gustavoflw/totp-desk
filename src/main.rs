@@ -4,13 +4,14 @@ mod camera;
 mod import;
 mod import_view;
 mod matching;
+mod screen_lock;
 mod theme;
 mod totp;
 mod vault;
 
 use eframe::egui;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -36,18 +37,34 @@ struct Clipboard {
 #[derive(Default)]
 struct Held {
     board: Option<arboard::Clipboard>,
-    copied: String,
+    copied: Zeroizing<String>,
 }
 
 fn clear_if_unchanged(held: &Mutex<Held>) {
     let Ok(mut held) = held.lock() else { return };
     let Held { board, copied } = &mut *held;
     if let Some(board) = board {
-        if !copied.is_empty() && board.get_text().is_ok_and(|text| text == *copied) {
+        if !copied.is_empty() && board.get_text().is_ok_and(|text| *Zeroizing::new(text) == **copied) {
             let _ = board.clear();
         }
     }
     copied.zeroize();
+}
+
+/// Puts text on the clipboard, asking clipboard history tools (and on Windows, cloud
+/// sync) to leave it out. It is a request: not every tool honours it.
+fn set_secret_text(board: &mut arboard::Clipboard, text: &str) -> Result<(), arboard::Error> {
+    #[cfg(target_os = "macos")]
+    use arboard::SetExtApple;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    use arboard::SetExtLinux;
+    #[cfg(windows)]
+    use arboard::SetExtWindows;
+
+    let set = board.set().exclude_from_history();
+    #[cfg(windows)]
+    let set = set.exclude_from_cloud().exclude_from_monitoring();
+    set.text(text)
 }
 
 impl Clipboard {
@@ -66,10 +83,10 @@ impl Clipboard {
         if held.board.is_none() {
             held.board = arboard::Clipboard::new().ok();
         }
-        if !held.board.as_mut().is_some_and(|board| board.set_text(code).is_ok()) {
+        if !held.board.as_mut().is_some_and(|board| set_secret_text(board, code).is_ok()) {
             return false;
         }
-        held.copied = code.to_owned();
+        held.copied = Zeroizing::new(code.to_owned());
         drop(held);
         *self.last.borrow_mut() = Some((label.to_owned(), Instant::now()));
         let mine = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -124,6 +141,8 @@ struct App {
     last_activity: SystemTime,
     focus_search: bool,
     clipboard: Clipboard,
+    /// Set by the screen lock watcher.
+    screen_locked: Arc<AtomicBool>,
 }
 
 impl App {
@@ -144,6 +163,7 @@ impl App {
             last_activity: SystemTime::now(),
             focus_search: false,
             clipboard: Clipboard::default(),
+            screen_locked: Arc::default(),
         }
     }
 
@@ -156,6 +176,7 @@ impl App {
         self.closing = matches!(self.state, State::Unlocked(_)).then(Instant::now);
         self.refreshing = None;
         self.state = State::Locked;
+        self.password.zeroize();
         self.search.clear();
         self.copied = None;
         self.opening = None;
@@ -242,13 +263,11 @@ impl App {
                 ui.label(egui::RichText::new(SYSTEM_UNLOCK.1).small().color(p.muted));
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("or").small().color(p.muted));
-                let field = ui.add(
+                let field = password_field(
+                    ui,
                     egui::TextEdit::singleline(&mut *self.password)
-                        .password(true)
-                        .char_limit(128)
                         .hint_text("Bitwarden master password")
-                        .margin(egui::Margin::symmetric(10, 9))
-                        .desired_width(f32::INFINITY),
+                        .margin(egui::Margin::symmetric(10, 9)),
                 );
                 let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let unlock = ui.add_enabled(!self.password.is_empty(), egui::Button::new("Unlock").min_size(size));
@@ -365,6 +384,16 @@ impl App {
             self.lock();
         }
     }
+}
+
+/// A field for the master password that keeps no undo history. egui would otherwise
+/// hold on to what was typed, and Undo would bring it back after locking.
+fn password_field(ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Response {
+    let mut output = edit.password(true).char_limit(128).desired_width(f32::INFINITY).show(ui);
+    let response = output.response.response;
+    output.state.clear_undoer();
+    output.state.store(ui.ctx(), response.id);
+    response
 }
 
 /// Logo with its padlock, and the name. `open` is how far the padlock has opened.
@@ -499,6 +528,10 @@ fn entry_row(ui: &mut egui::Ui, entry: &vault::Entry, code: Option<&(String, u64
 impl eframe::App for App {
     // Runs before drawing, including while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let screen_locked = self.screen_locked.swap(false, Ordering::Relaxed);
+        if screen_locked && (!matches!(self.state, State::Locked) || self.import.is_some() || !self.password.is_empty()) {
+            self.lock();
+        }
         let idle = self.last_activity.elapsed().map_or(true, |idle| idle >= IDLE_LOCK);
         if (matches!(self.state, State::Unlocked(_)) || self.import.is_some()) && idle {
             self.lock();
@@ -577,6 +610,7 @@ impl eframe::App for App {
                     import_view::Event::Reloaded(loaded) => reloaded = Some(loaded),
                 }
                 if let Some(loaded) = reloaded {
+                    self.say(Tone::Warning, loaded.warning);
                     self.logins = loaded.logins;
                     self.state = State::Unlocked(loaded.entries);
                 }
@@ -614,6 +648,69 @@ fn main() -> eframe::Result {
     };
     eframe::run_native("Authizi", options, Box::new(|cc| {
         theme::install(&cc.egui_ctx);
-        Ok(Box::new(App::new()))
+        // Keeps the window out of screenshots and screen sharing where the system allows.
+        // Left off in debug builds, so the demo can still be captured.
+        if !cfg!(debug_assertions) {
+            cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::ContentProtected(true));
+        }
+        let mut app = App::new();
+        app.screen_locked = screen_lock::watch(cc.egui_ctx.clone());
+        Ok(Box::new(app))
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Draws the unlock screen with `events` as input, a tenth of a second later.
+    fn frame(app: &mut App, ctx: &egui::Context, time: &mut f64, events: Vec<egui::Event>) {
+        *time += 0.1;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 600.0));
+        let input = egui::RawInput { time: Some(*time), focused: true, screen_rect: Some(screen), events, ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| app.locked_view(ui));
+        });
+        output.textures_delta.clear();
+    }
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    /// Tabs until typed text lands in the password field.
+    fn focus_password(app: &mut App, ctx: &egui::Context, time: &mut f64) {
+        for _ in 0..8 {
+            frame(app, ctx, time, vec![key(egui::Key::Tab, Default::default())]);
+            frame(app, ctx, time, vec![egui::Event::Text("x".into())]);
+            if app.password.ends_with('x') {
+                frame(app, ctx, time, vec![key(egui::Key::Backspace, Default::default())]);
+                return;
+            }
+        }
+        panic!("password field not reached");
+    }
+
+    #[test]
+    fn undo_does_not_bring_the_password_back() {
+        let (mut app, ctx, mut time) = (App::new(), egui::Context::default(), 0.0);
+        theme::install(&ctx);
+        frame(&mut app, &ctx, &mut time, vec![]);
+        focus_password(&mut app, &ctx, &mut time);
+        frame(&mut app, &ctx, &mut time, vec![egui::Event::Text("made-up".into())]);
+        assert_eq!(app.password.as_str(), "made-up");
+        // Long enough for egui to record an undo point.
+        for _ in 0..20 {
+            frame(&mut app, &ctx, &mut time, vec![]);
+        }
+        app.state = State::Unlocked(Vec::new());
+        app.lock();
+        assert!(app.password.is_empty());
+
+        focus_password(&mut app, &ctx, &mut time);
+        for _ in 0..6 {
+            frame(&mut app, &ctx, &mut time, vec![key(egui::Key::Z, egui::Modifiers::COMMAND)]);
+            assert!(app.password.is_empty());
+        }
+    }
 }
