@@ -2,7 +2,7 @@
 
 # 🔐 Authizi
 
-**Your Bitwarden 2FA codes, one click away. A desktop alternative to Google Authenticator.**
+**Your Bitwarden 2FA codes, one click away. A desktop alternative to phone authenticator apps.**
 
 A small native app written in Rust.
 
